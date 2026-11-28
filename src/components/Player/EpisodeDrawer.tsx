@@ -288,7 +288,7 @@ export const EpisodeDrawer: React.FC<EpisodeDrawerProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex justify-end select-none ${
+      className={`fixed inset-0 z-50 flex justify-end select-none overflow-hidden ${
         isOpen ? 'pointer-events-auto' : 'pointer-events-none'
       }`}
     >
@@ -299,8 +299,10 @@ export const EpisodeDrawer: React.FC<EpisodeDrawerProps> = ({
         onClick={closeOnBackdrop ? onClose : undefined}
       />
       <div
-        className={`relative z-10 w-full sm:max-w-md md:max-w-[480px] h-full bg-[#09070f]/80 backdrop-blur-2xl border-l border-white/[0.1] p-6 flex flex-col shadow-[-25px_0_60px_rgba(0,0,0,0.85)] transition-transform duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] transform ${
-          isOpen ? 'translate-x-0' : 'translate-x-full'
+        className={`relative z-10 w-full sm:max-w-md md:max-w-[480px] h-full bg-[#09070f]/80 backdrop-blur-2xl border-l border-white/[0.1] p-6 flex flex-col transition-[transform,box-shadow] duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] transform ${
+          isOpen
+            ? 'translate-x-0 shadow-[-25px_0_60px_rgba(0,0,0,0.85)]'
+            : 'translate-x-full shadow-none'
         }`}
         style={{
           backdropFilter: 'blur(40px) saturate(135%) brightness(0.75)',
