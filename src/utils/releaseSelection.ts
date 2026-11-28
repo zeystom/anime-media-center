@@ -630,5 +630,6 @@ export function mergeLocalFolders(matched: AnimeFolder[]): AnimeFolder | null {
     hasDubtitlesCount: episodes.filter((ep) => ep.hasEmbeddedDubtitles).length,
     hasEmbeddedDubtitles: matched.some((f) => f.hasEmbeddedDubtitles) || episodes.some((ep) => ep.hasEmbeddedDubtitles),
     hasEmbeddedSubtitles: matched.some((f) => f.hasEmbeddedSubtitles) || episodes.some((ep) => ep.hasEmbeddedSubtitles),
+    hasDubAudio: matched.some((f) => f.hasDubAudio),
   }
 }

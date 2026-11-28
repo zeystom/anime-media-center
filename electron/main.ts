@@ -16,13 +16,13 @@ import {
   searchOnlineSubtitles,
   downloadAndSaveOnlineSubtitle,
 } from './subtitleSearch';
-import { AnimeFolder, Episode, PlaybackProgress, SeasonPreference, VIDEO_EXTENSIONS, ReleaseSearchResult, ProviderReport, DiscoverCatalogParams } from './types';
+import { AnimeFolder, DubAvailabilityResult, Episode, OsNotificationClickPayload, PlaybackProgress, SeasonPreference, VIDEO_EXTENSIONS, ReleaseSearchResult, ReleaseSearchResponse, ProviderReport, DiscoverCatalogParams } from './types';
 import { getKitsuMetadata, fetchAniSkipTimes } from './kitsu';
 import { extractEpisodeNumber } from './episodes';
 import { parseReleaseCore } from '../src/lib/releaseParser/regexEngine.ts';
-import { classifyRelease, matchesReleaseLanguagePreferences } from '../src/lib/releaseParser/releaseClassification.ts';
+import { classifyRelease, getTorrentLanguageLabel, matchesReleaseLanguagePreferences, type TorrentLanguageCode } from '../src/lib/releaseParser/releaseClassification.ts';
 import { checkEpisodeDownloading, isFolderDownloading } from './torrents';
-import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, getCatalogDetails, getCatalogFranchise, getCatalogFranchiseSeasons } from './catalog';
+import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, getCatalogDetails, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons } from './catalog';
 import { queryAnimeCharacters } from './anilist';
 import { fetchRemoteEpisodes, getFastHeroBannerSources, isAniZipCacheFresh, readCachedHeroBanners, saveCachedHeroBanner, setRemoteEpisodesUpdateListener } from './aniZip';
 import { warmFribbIndex } from './fribb';
@@ -31,7 +31,8 @@ import { getUpdatedAgeRatings, startAgeRatingsUpdater } from './ageRatings';
 import { computeDiskUsage, computeFoldersDiskSpace, computeStorageOverview, deleteAnime, deleteEpisodes } from './libraryManager';
 import { syncBackupNow, getBackupStatus, detectRestoreState, restoreFromBackup, scheduleBackupSync } from './userDataBackup';
 import { exportWatchlist, importWatchlist, MAL_ONLY_ANILIST_ID_BASE } from './watchlistIO';
-import { initTorrentEngine, engineSetEnabled, engineAddDownload, enginePause, engineResume, engineCancel, engineGetState, engineShutdown, engineGetJobDiagnostics } from './torrentEngine';
+import { initTorrentEngine, engineSetEnabled, engineAddDownload, enginePause, engineResume, engineCancel, engineGetState, engineShutdown, engineGetJobDiagnostics, engineApplyLimits } from './torrentEngine';
+import { TaskbarProgressController, createDesktopNotifier } from './taskbarAndNotifications';
 import { searchProviders, rankReleasesForEpisode, isExplicitEpisodeMismatch, explicitReleasePart, isExplicitPartMismatch, isExplicitSeasonMismatch, isFranchiseSeasonTitleMismatch, isExplicitSpinoffOrSpecialMismatch, deriveShortenedTitleQueries, buildLanguageFallbackQueries, getEpisodeReleaseSizeWarning, sanitizeSearchQuery, extractInfoHash, fetchReleaseDescription, inspectReleaseResults, computeTitleRelevance } from './indexers';
 import {
   initUpdater,
@@ -56,10 +57,25 @@ const __dirname = path.dirname(__filename);
 
 let mainWindow: BrowserWindow | null = null;
 
+const taskbarProgress = new TaskbarProgressController(() => mainWindow);
+const desktopNotifier = createDesktopNotifier({
+  getWindow: () => mainWindow,
+  getSettings: () => storage.getSettings(),
+  NotificationCtor: Notification,
+  getIconPath: () => resolveWindowIconPath(__dirname),
+  onClicked: (payload: OsNotificationClickPayload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('notification:os-clicked', payload);
+    }
+  },
+});
+
 // Short-lived p2p search cache (provider fetches + description inspection are
 // episode-independent; draining a season queue fires one search per episode).
 const SEARCH_CACHE_TTL_MS = 120_000;
 const searchResultCache = new Map<string, { inspected: ReleaseSearchResult[]; reports: ProviderReport[]; executedQueries: string[]; fetchedAt: number }>();
+const DUB_CHECK_CACHE_TTL_MS = 15 * 60_000;
+const dubCheckCache = new Map<string, { result: DubAvailabilityResult; fetchedAt: number }>();
 
 async function asyncPool<T, R>(poolLimit: number, array: T[], iteratorFn: (item: T) => Promise<R>): Promise<R[]> {
   const ret: Promise<R>[] = [];
@@ -106,6 +122,7 @@ function isBonusVideoFile(fileName: string): boolean {
 interface FolderSubtitleFlags {
   hasDubtitles: boolean;
   hasEmbeddedSubtitles: boolean;
+  hasDubAudio: boolean;
 }
 
 const folderSubtitleCache = new Map<string, FolderSubtitleFlags>();
@@ -121,12 +138,26 @@ async function checkFolderSubtitles(
   const sample = videoFiles.slice(0, 2);
   let foundDub = false;
   let foundSub = false;
+  let foundDubAudio = false;
 
   for (const file of sample) {
     try {
+      const cls = classifyRelease(file);
+      if (cls.isDualAudio || cls.audioLanguageCodes.some((c) => c !== 'ja')) {
+        foundDubAudio = true;
+      }
       const meta = await probeMkv(path.join(folderPath, file), ffmpegPath);
       if (meta.hasEmbeddedDubtitles) {
         foundDub = true;
+      }
+      if (
+        meta.audioTracks.some((a) => {
+          const lang = (a.language || '').toLowerCase();
+          return lang.length > 0 && !['jpn', 'ja', 'und'].includes(lang);
+        }) ||
+        meta.audioTracks.length > 1
+      ) {
+        foundDubAudio = true;
       }
       if (
         meta.hasEmbeddedSubtitles ||
@@ -142,7 +173,7 @@ async function checkFolderSubtitles(
     } catch {}
   }
 
-  const result = { hasDubtitles: foundDub, hasEmbeddedSubtitles: foundSub };
+  const result = { hasDubtitles: foundDub, hasEmbeddedSubtitles: foundSub, hasDubAudio: foundDubAudio };
   folderSubtitleCache.set(folderPath, result);
   return result;
 }
@@ -423,6 +454,11 @@ async function performLibraryScan(
         const folderDl = isFolderDownloading(folderPath, folderFiles, episodes);
         const hasDubtitlesCount = episodes.filter((e) => e.hasEmbeddedDubtitles).length;
         const hasEmbSubCount = episodes.filter((e) => e.hasEmbeddedSubtitles).length;
+        const cachedSubFlags = folderSubtitleCache.get(folderPath);
+        const hasDubAudio = Boolean(cachedSubFlags?.hasDubAudio) || episodes.some((ep) => {
+          const cls = classifyRelease(ep.fileName);
+          return cls.isDualAudio || cls.audioLanguageCodes.some((c) => c !== 'ja');
+        });
 
         // Bind folder metadata to an AniList entry that can hold every
         // scanned file: rebroadcast/extended editions share their title
@@ -451,6 +487,7 @@ async function performLibraryScan(
           hasDubtitlesCount,
           hasEmbeddedDubtitles: hasDubtitlesCount > 0,
           hasEmbeddedSubtitles: hasEmbSubCount > 0,
+          hasDubAudio,
           totalEpisodes: episodes.length,
           posterUrl: kitsuData?.posterUrl || null,
           bannerUrl: kitsuData?.bannerUrl || null,
@@ -560,6 +597,16 @@ async function createWindow() {
     });
     mainWindow.on('restore', () => {
       mainWindow?.webContents.send('window:focus-restored');
+      taskbarProgress.reapply();
+    });
+    mainWindow.on('show', () => {
+      taskbarProgress.reapply();
+    });
+    mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+      if (/^https?:\/\//i.test(targetUrl)) {
+        shell.openExternal(targetUrl).catch(() => {});
+      }
+      return { action: 'deny' };
     });
     // Setup IPC Handlers (Guarded against duplicate registration)
     setupIpcHandlers();
@@ -745,11 +792,25 @@ function setupIpcHandlers() {
     getSettings: () => storage.getSettings(),
     appVersion: app.getVersion(),
     onState: (state) => {
+      taskbarProgress.updateTorrents(Array.isArray(state?.jobs) ? state.jobs : []);
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('p2p-state-changed', state);
       }
     },
+    onJobCompleted: (job) => {
+      storage.clearLibraryCache();
+      desktopNotifier.notifyTorrentComplete(job);
+    },
     persistDir: path.join(resolveUserDataPath(), 'torrents'),
+  });
+
+  whisperManager.setHooks({
+    onStateChange: (whisperState) => {
+      taskbarProgress.updateWhisper(whisperState);
+    },
+    onBatchDone: (info) => {
+      desktopNotifier.notifyWhisperComplete(info);
+    },
   });
 
   ipcMain.handle('get-settings', async () => {
@@ -764,9 +825,23 @@ function setupIpcHandlers() {
       && (
         Object.prototype.hasOwnProperty.call(newSettings, 'preferredTorrentAudioLanguages')
         || Object.prototype.hasOwnProperty.call(newSettings, 'preferredTorrentSubtitleLanguages')
+        || Object.prototype.hasOwnProperty.call(newSettings, 'defaultAudioLanguage')
       )
     ) {
       searchResultCache.clear();
+      dubCheckCache.clear();
+    }
+    if (
+      newSettings
+      && typeof newSettings === 'object'
+      && (
+        Object.prototype.hasOwnProperty.call(newSettings, 'maxConcurrentDownloads')
+        || Object.prototype.hasOwnProperty.call(newSettings, 'downloadSpeedLimitMBps')
+        || Object.prototype.hasOwnProperty.call(newSettings, 'uploadSpeedLimitMBps')
+        || Object.prototype.hasOwnProperty.call(newSettings, 'seedMinutesAfterComplete')
+      )
+    ) {
+      engineApplyLimits();
     }
     return updated;
   });
@@ -1095,13 +1170,10 @@ function setupIpcHandlers() {
             mainWindow.webContents.send('whisper:model-download-complete', { modelName: targetModel, success: true });
           }
           try {
-            if (Notification.isSupported()) {
-              new Notification({
-                title: 'Kaiko - Model Ready',
-                body: `Whisper model "${targetModel}" downloaded and ready to use.`,
-                silent: true,
-              }).show();
-            }
+            desktopNotifier.showIfBackgrounded({
+              title: 'Kaiko — Model Ready',
+              body: `Whisper model "${targetModel}" downloaded and ready to use.`,
+            });
           } catch {}
           resolve({ success: true, modelName: targetModel });
         } else {
@@ -1754,6 +1826,19 @@ function setupIpcHandlers() {
     return getCatalogDetails(anilistId);
   });
 
+  ipcMain.handle('catalog:trailer', async (_event, params: { anilistId?: number | null; idMal?: number | null; title?: string | null }) => {
+    return getAnimeTrailer(params || {});
+  });
+
+  ipcMain.handle('server:trailer-embed-url', async (_event, trailer: { id: string; site?: string }) => {
+    if (streamServer.getPort() === 0 && streamServerStartPromise) {
+      await streamServerStartPromise;
+    }
+    const port = streamServer.getPort();
+    if (!port || !trailer?.id) return '';
+    return `http://127.0.0.1:${port}/trailer?id=${encodeURIComponent(trailer.id)}&site=${encodeURIComponent(trailer.site || 'youtube')}`;
+  });
+
   ipcMain.handle('catalog:franchise', async (_event, anilistId: number) => {
     return getCatalogFranchise(anilistId);
   });
@@ -1921,23 +2006,21 @@ function setupIpcHandlers() {
     return engineSetEnabled(false);
   });
 
-  ipcMain.handle('p2p:search', async (_event, params: {
-    title: string
-    aliases?: string[]
-    anilistId?: number | null
-    season?: number | null
-    part?: number | null
-    episode?: number | null
-    episodeCount?: number | null
-    episodeDurationMinutes?: number | null
-    mediaFormat?: string | null
-    queryOverride?: string
-    /** Titles of every season in the title's PREQUEL/SEQUEL chain (AniList
-     *  franchise graph). Lets the search reject releases that name another
-     *  season by its exact title ("K-On!!" while searching "K-On!") — such
-     *  titles carry no parseable season marker. */
-    franchiseSeasons?: { season: number; titles: string[] }[] | null
-  }) => {
+  interface P2pSearchParams {
+    title: string;
+    aliases?: string[];
+    anilistId?: number | null;
+    season?: number | null;
+    part?: number | null;
+    episode?: number | null;
+    episodeCount?: number | null;
+    episodeDurationMinutes?: number | null;
+    mediaFormat?: string | null;
+    queryOverride?: string;
+    franchiseSeasons?: { season: number; titles: string[] }[] | null;
+  }
+
+  async function performReleaseSearch(params: P2pSearchParams): Promise<ReleaseSearchResponse> {
     const settings = storage.getSettings();
     const providers = (Array.isArray(settings.rssProviders) ? settings.rssProviders : []).filter((p) => p.enabled);
     if (providers.length === 0) return { results: [], reports: [], queries: [] };
@@ -2165,17 +2248,174 @@ function setupIpcHandlers() {
       sizeWarning: params?.episode != null
         ? getEpisodeReleaseSizeWarning(release.sizeBytes, params?.episodeDurationMinutes, release.title)
         : null,
-    }))
+    }));
     const results = [
       ...annotated.filter((release) => !release.sizeWarning),
       ...annotated.filter((release) => !!release.sizeWarning),
-    ]
+    ];
     return {
       results,
       reports: cached.reports,
       queries: cached.executedQueries,
       skippedWrongEpisodeCount: ranked.length - compatible.length,
     };
+  }
+
+  ipcMain.handle('p2p:search', async (_event, params: P2pSearchParams) => {
+    return performReleaseSearch(params);
+  });
+
+  ipcMain.handle('p2p:check-dub', async (_event, params: {
+    title: string;
+    aliases?: string[];
+    anilistId?: number | null;
+    season?: number | null;
+    episodeCount?: number | null;
+    mediaFormat?: string | null;
+    franchiseSeasons?: { season: number; titles: string[] }[] | null;
+    catalogDubLanguages?: string[] | null;
+  }): Promise<DubAvailabilityResult> => {
+    const settings = storage.getSettings();
+    const audioPrefs = Array.isArray(settings.preferredTorrentAudioLanguages) ? settings.preferredTorrentAudioLanguages : [];
+    const prefNonJa = audioPrefs.find((c) => typeof c === 'string' && !['ja', 'jpn', 'jp'].includes(c.trim().toLowerCase()));
+    const defaultAudio = typeof settings.defaultAudioLanguage === 'string' ? settings.defaultAudioLanguage.trim().toLowerCase() : '';
+    const targetLanguage = prefNonJa
+      ? prefNonJa.trim().toLowerCase().slice(0, 2)
+      : defaultAudio && !['auto', 'original', 'ja', 'jpn', 'jp'].includes(defaultAudio)
+        ? defaultAudio.slice(0, 2)
+        : 'en';
+    const targetLanguageLabel = getTorrentLanguageLabel(targetLanguage as TorrentLanguageCode);
+
+    const enabledProviders = (Array.isArray(settings.rssProviders) ? settings.rssProviders : []).filter((p) => p.enabled);
+    const cacheKey = [
+      params?.anilistId ?? '',
+      (params?.title || '').trim().toLowerCase(),
+      params?.season ?? '',
+      targetLanguage,
+      settings.enableP2P ? 'p2p1' : 'p2p0',
+      enabledProviders.map((p) => p.id).sort().join(','),
+    ].join('|');
+
+    const cached = dubCheckCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < DUB_CHECK_CACHE_TTL_MS) {
+      return cached.result;
+    }
+
+    const detectedLangs = new Set<string>();
+    let matchingReleasesCount = 0;
+    let totalReleasesCount = 0;
+    let releasesCheckedOk = false;
+
+    if (settings.enableP2P && enabledProviders.length > 0 && params?.title?.trim()) {
+      try {
+        const searchRes = await performReleaseSearch({
+          title: params.title,
+          aliases: params.aliases,
+          anilistId: params.anilistId,
+          season: params.season,
+          episodeCount: params.episodeCount,
+          mediaFormat: params.mediaFormat,
+          franchiseSeasons: params.franchiseSeasons,
+        });
+        totalReleasesCount = searchRes.results.length;
+        releasesCheckedOk = searchRes.reports.some((r) => r.ok) || totalReleasesCount > 0;
+        for (const release of searchRes.results) {
+          const cls = classifyRelease(release.title, release.description);
+          for (const code of cls.audioLanguageCodes) {
+            if (code !== 'ja') detectedLangs.add(code);
+          }
+          const hasExplicitTarget = cls.audioLanguageCodes.includes(targetLanguage as TorrentLanguageCode);
+          const hasEnFallback = targetLanguage === 'en' && (
+            cls.isDualAudio
+            || cls.languageGroup === 'eng-dub'
+            || cls.languageGroup === 'eng-dub-subs'
+            || cls.languageGroup === 'eng-dub-dubtitles'
+          );
+          if (hasExplicitTarget || hasEnFallback) {
+            if (hasEnFallback) detectedLangs.add('en');
+            matchingReleasesCount += 1;
+          }
+        }
+      } catch {}
+    }
+
+    let catalogDubs: string[] | null = Array.isArray(params?.catalogDubLanguages) ? params.catalogDubLanguages : null;
+    if (catalogDubs === null && matchingReleasesCount === 0 && params?.anilistId) {
+      try {
+        const details = await getCatalogDetails(params.anilistId);
+        if (details && Array.isArray(details.dubLanguages)) {
+          catalogDubs = details.dubLanguages;
+        }
+      } catch {}
+    }
+    if (Array.isArray(catalogDubs)) {
+      for (const code of catalogDubs) {
+        if (code && code !== 'ja') detectedLangs.add(code);
+      }
+    }
+
+    const catalogHasTarget = Array.isArray(catalogDubs) && catalogDubs.includes(targetLanguage);
+    let result: DubAvailabilityResult;
+    if (matchingReleasesCount > 0) {
+      result = {
+        hasDub: true,
+        targetLanguage,
+        targetLanguageLabel,
+        source: 'releases',
+        matchingReleasesCount,
+        totalReleasesCount,
+        dubLanguages: Array.from(detectedLangs),
+      };
+    } else if (catalogHasTarget) {
+      result = {
+        hasDub: true,
+        targetLanguage,
+        targetLanguageLabel,
+        source: 'catalog',
+        matchingReleasesCount: 0,
+        totalReleasesCount,
+        dubLanguages: Array.from(detectedLangs),
+      };
+    } else if (releasesCheckedOk && totalReleasesCount > 0) {
+      result = {
+        hasDub: false,
+        targetLanguage,
+        targetLanguageLabel,
+        source: 'releases',
+        matchingReleasesCount: 0,
+        totalReleasesCount,
+        dubLanguages: Array.from(detectedLangs),
+      };
+    } else if (Array.isArray(catalogDubs)) {
+      result = {
+        hasDub: false,
+        targetLanguage,
+        targetLanguageLabel,
+        source: 'catalog',
+        matchingReleasesCount: 0,
+        totalReleasesCount,
+        dubLanguages: Array.from(detectedLangs),
+      };
+    } else {
+      result = {
+        hasDub: null,
+        targetLanguage,
+        targetLanguageLabel,
+        source: 'none',
+        matchingReleasesCount: 0,
+        totalReleasesCount,
+        dubLanguages: [],
+      };
+    }
+
+    if (result.hasDub !== null || !settings.enableP2P) {
+      dubCheckCache.set(cacheKey, { result, fetchedAt: Date.now() });
+      if (dubCheckCache.size > 100) {
+        const oldest = [...dubCheckCache.entries()].sort((a, b) => a[1].fetchedAt - b[1].fetchedAt)[0];
+        if (oldest) dubCheckCache.delete(oldest[0]);
+      }
+    }
+    return result;
   });
 
   ipcMain.handle('p2p:add-download', async (_event, params) => {
@@ -2213,7 +2453,9 @@ function setupIpcHandlers() {
     if (limits && typeof limits.downloadSpeedMBps === 'number' && Number.isFinite(limits.downloadSpeedMBps)) patch.downloadSpeedLimitMBps = Math.max(0, limits.downloadSpeedMBps);
     if (limits && typeof limits.uploadSpeedMBps === 'number' && Number.isFinite(limits.uploadSpeedMBps)) patch.uploadSpeedLimitMBps = Math.max(0, limits.uploadSpeedMBps);
     if (limits && typeof limits.seedMinutes === 'number' && Number.isFinite(limits.seedMinutes)) patch.seedMinutesAfterComplete = Math.max(0, limits.seedMinutes);
-    return storage.updateSettings(patch);
+    const updated = storage.updateSettings(patch);
+    engineApplyLimits();
+    return updated;
   });
 
   ipcMain.handle('p2p:get-providers', async () => {
@@ -2225,6 +2467,7 @@ function setupIpcHandlers() {
     // Provider URLs are part of the search environment. Discard old failures
     // immediately so a corrected indexer can be retried without restarting.
     searchResultCache.clear();
+    dubCheckCache.clear();
     return { success: true };
   });
 
@@ -2254,6 +2497,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  taskbarProgress.clear();
   storage.flushHistory();
   userLibrary.flush();
   syncBackupNow();

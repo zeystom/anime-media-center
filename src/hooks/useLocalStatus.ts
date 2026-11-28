@@ -17,6 +17,7 @@ export interface LocalBadgeState {
   isDownloading: boolean
   downloadProgress?: number
   isWatched: boolean
+  hasDubAudio?: boolean
   releaseBadges: string[] // subset of ['Sub', 'Dub Sub', 'Ext Sub', 'Movie']
 }
 
@@ -159,6 +160,7 @@ export function useLocalStatus(
         isDownloading: !!folder.isDownloading,
         downloadProgress: folder.downloadProgress,
         isWatched,
+        hasDubAudio: Boolean(folder.hasDubAudio),
         releaseBadges,
       }
     }

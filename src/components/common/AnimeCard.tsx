@@ -1,8 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Film, Star } from 'lucide-react'
 import type { RailItem } from '../../hooks/useCatalog'
 import type { LocalBadgeState } from '../../hooks/useLocalStatus'
 import { StatusBadges } from './StatusBadges'
+import {
+  AnimeHoverCardPortal,
+  isPointerOverElement,
+  preloadHoverBanner,
+  registerHoverCardAnchor,
+  registerPendingHoverCancel,
+  scheduleScrollSettleHoverCheck,
+  syncPointerPosition,
+  type HoverCardData,
+} from './AnimeHoverCard'
 import { normalizeAgeRating } from '../../utils/ageRating'
 import { resolveAnimeTitle, type TitleLanguagePreference } from '../../utils/title'
 import { isScrollActive } from '../../utils/scrollState'
@@ -16,6 +26,7 @@ export interface AnimeCardProps {
   ageRatingLoaded?: boolean
   titleLanguage?: TitleLanguagePreference
   onClick: (item: RailItem) => void
+  onWatchTrailer?: (item: RailItem) => void
 }
 
 function formatAgeRating(value: string | null): { label: string; description: string } {
@@ -32,17 +43,129 @@ function formatAgeRating(value: string | null): { label: string; description: st
  */
 const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, showCatalogBadges = false, ageRating = null, ageRatingLoaded = false, titleLanguage = 'english', onClick }) => {
   const [imgError, setImgError] = useState(false)
-  // Hover prefetch: arm a short timer on enter and cancel it on leave, so a
-  // sweep across a rail produces zero requests while a resting cursor warms
-  // the episodes pipeline ~1 card-click ahead of the user.
+  const [hoverOpen, setHoverOpen] = useState(false)
+  const [hoverMounted, setHoverMounted] = useState(false)
+  const hoverOpenRef = useRef(hoverOpen)
+  hoverOpenRef.current = hoverOpen
+  const hoverMountedRef = useRef(hoverMounted)
+  hoverMountedRef.current = hoverMounted
+  const cardRef = useRef<HTMLDivElement | null>(null)
+  // Hover prefetch + Hayase-style preview card timers: arm on enter and cancel
+  // on leave, so rapid cursor sweeps across a rail neither prefetch nor pop cards.
   const warmTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const cancelWarm = () => {
+  const hoverOpenTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const cancelWarm = useCallback(() => {
     if (warmTimer.current) {
       clearTimeout(warmTimer.current)
       warmTimer.current = null
     }
-  }
-  useEffect(() => cancelWarm, [])
+  }, [])
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimer.current) {
+      clearTimeout(hoverOpenTimer.current)
+      hoverOpenTimer.current = null
+    }
+    if (hoverCloseTimer.current) {
+      clearTimeout(hoverCloseTimer.current)
+      hoverCloseTimer.current = null
+    }
+  }, [])
+
+  const cancelHoverClose = useCallback(() => {
+    if (hoverCloseTimer.current) {
+      clearTimeout(hoverCloseTimer.current)
+      hoverCloseTimer.current = null
+    }
+  }, [])
+
+  const closeHoverAnimated = useCallback(() => {
+    clearHoverTimers()
+    setHoverOpen(false)
+  }, [clearHoverTimers])
+
+  const scheduleHoverClose = useCallback(() => {
+    if (hoverOpenTimer.current) {
+      clearTimeout(hoverOpenTimer.current)
+      hoverOpenTimer.current = null
+    }
+    if (hoverCloseTimer.current) clearTimeout(hoverCloseTimer.current)
+    hoverCloseTimer.current = setTimeout(() => {
+      hoverCloseTimer.current = null
+      setHoverOpen(false)
+    }, 140)
+  }, [])
+
+  const closeHoverImmediate = useCallback(() => {
+    clearHoverTimers()
+    setHoverOpen(false)
+    setHoverMounted(false)
+  }, [clearHoverTimers])
+
+  const handleHoverExited = useCallback(() => {
+    setHoverMounted(false)
+  }, [])
+
+  const cancelPendingHoverOpen = useCallback(() => {
+    if (hoverOpenTimer.current) {
+      clearTimeout(hoverOpenTimer.current)
+      hoverOpenTimer.current = null
+    }
+    if (warmTimer.current) {
+      clearTimeout(warmTimer.current)
+      warmTimer.current = null
+    }
+  }, [])
+
+  useEffect(() => registerPendingHoverCancel(cancelPendingHoverOpen), [cancelPendingHoverOpen])
+
+  const armCardHover = useCallback(
+    (delayMs: number) => {
+      cancelHoverClose()
+      if (isScrollActive()) {
+        scheduleScrollSettleHoverCheck(160)
+        return
+      }
+      if (item.anilistId != null && !warmTimer.current) {
+        warmTimer.current = setTimeout(() => {
+          warmTimer.current = null
+          window.electronAPI?.warmRemoteEpisodes?.(item.anilistId as number)
+        }, 200)
+      }
+      if (hoverMountedRef.current) {
+        setHoverOpen(true)
+        return
+      }
+      if (!hoverOpenRef.current && !hoverOpenTimer.current) {
+        preloadHoverBanner(item.bannerUrl || item.trailer?.thumbnail)
+        hoverOpenTimer.current = setTimeout(() => {
+          hoverOpenTimer.current = null
+          if (!isScrollActive() && isPointerOverElement(cardRef.current)) {
+            setHoverMounted(true)
+            setHoverOpen(true)
+          }
+        }, delayMs)
+      }
+    },
+    [cancelHoverClose, item.anilistId, item.bannerUrl, item.trailer?.thumbnail],
+  )
+
+  useEffect(() => {
+    return registerHoverCardAnchor(cardRef.current, () => {
+      if (!hoverOpenRef.current) {
+        armCardHover(60)
+      }
+    })
+  }, [armCardHover])
+
+  useEffect(() => {
+    return () => {
+      cancelWarm()
+      clearHoverTimers()
+    }
+  }, [cancelWarm, clearHoverTimers])
 
 
   const showImage = !!item.posterUrl && !imgError
@@ -86,17 +209,44 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
 
   const displayTitle = item.rawTitle ? resolveAnimeTitle(item.rawTitle, item.synonyms, titleLanguage) : item.title
 
+  const hoverData = useMemo<HoverCardData | null>(() => {
+    if (!hoverMounted) return null
+    return {
+      anilistId: item.anilistId,
+      idMal: item.idMal ?? null,
+      title: displayTitle,
+      posterUrl: item.posterUrl,
+      bannerUrl: item.bannerUrl ?? null,
+      trailer: item.trailer ?? null,
+      description: item.description ?? null,
+      format: item.format ?? null,
+      status: item.status ?? null,
+      episodesCount: item.episodesCount ?? null,
+      airedEpisodes,
+      season: item.season ?? null,
+      seasonYear: item.seasonYear ?? null,
+      averageScore: item.averageScore ?? null,
+      genres: item.genres,
+      badgeState,
+    }
+  }, [hoverMounted, item, displayTitle, airedEpisodes, badgeState])
+
   return (
     <div
-      onClick={() => onClick(item)}
-      onMouseEnter={() => {
-        if (isScrollActive() || item.anilistId == null || warmTimer.current) return
-        warmTimer.current = setTimeout(() => {
-          warmTimer.current = null
-          window.electronAPI?.warmRemoteEpisodes?.(item.anilistId as number)
-        }, 200)
+      ref={cardRef}
+      data-hover-card-anchor="true"
+      onClick={() => {
+        closeHoverImmediate()
+        onClick(item)
       }}
-      onMouseLeave={cancelWarm}
+      onMouseEnter={(e) => {
+        syncPointerPosition(e.clientX, e.clientY)
+        armCardHover(320)
+      }}
+      onMouseLeave={() => {
+        cancelWarm()
+        scheduleHoverClose()
+      }}
       className="anime-card group w-[180px] shrink-0 cursor-pointer transition-transform duration-150 hover:-translate-y-0.5 xl:w-[192px]"
     >
       <div className="relative aspect-[2/3] overflow-hidden rounded-2xl border border-white/[0.09] bg-zinc-900 shadow-md shadow-black/25 transition-colors group-hover:border-rose-300/40">
@@ -165,6 +315,22 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
       <h4 className="mt-1.5 text-xs leading-snug text-zinc-200 line-clamp-2" title={displayTitle}>
         {displayTitle}
       </h4>
+
+      {hoverMounted && hoverData && cardRef.current && (
+        <AnimeHoverCardPortal
+          anchorEl={cardRef.current}
+          open={hoverOpen}
+          data={hoverData}
+          onPrimaryClick={() => {
+            closeHoverImmediate()
+            onClick(item)
+          }}
+          onClose={closeHoverAnimated}
+          onExited={handleHoverExited}
+          onPointerEnterCard={cancelHoverClose}
+          onPointerLeaveCard={scheduleHoverClose}
+        />
+      )}
     </div>
   )
 }

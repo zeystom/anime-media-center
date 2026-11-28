@@ -148,6 +148,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('window:focus-restored', handler);
     return () => ipcRenderer.removeListener('window:focus-restored', handler);
   },
+  onOsNotificationClicked: (callback: (payload: import('./types').OsNotificationClickPayload) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: import('./types').OsNotificationClickPayload) => callback(payload);
+    ipcRenderer.on('notification:os-clicked', handler);
+    return () => ipcRenderer.removeListener('notification:os-clicked', handler);
+  },
   syncPlayerCursor: () => {
     ipcRenderer.send('player:sync-cursor');
   },
@@ -169,6 +174,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   searchCatalog: (query: string) => ipcRenderer.invoke('catalog:search', query),
   getDiscoverCatalog: (params: DiscoverCatalogParams) => ipcRenderer.invoke('catalog:discover', params),
   getCatalogDetails: (anilistId: number) => ipcRenderer.invoke('catalog:details', anilistId),
+  getAnimeTrailer: (params: { anilistId?: number | null; idMal?: number | null; title?: string | null }) =>
+    ipcRenderer.invoke('catalog:trailer', params),
+  getTrailerEmbedUrl: (trailer: { id: string; site?: string }) =>
+    ipcRenderer.invoke('server:trailer-embed-url', trailer),
   getUpdatedAgeRatings: (): Promise<Record<string, number>> => ipcRenderer.invoke('age-ratings:get-updated'),
   onAgeRatingsUpdated: (callback: (ratings: Record<string, number>) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, ratings: Record<string, number>) => callback(ratings);
@@ -220,6 +229,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   disableP2p: () => ipcRenderer.invoke('p2p:disable'),
   searchReleases: (params: { title: string; aliases?: string[]; anilistId?: number | null; season?: number | null; part?: number | null; episode?: number | null; episodeCount?: number | null; episodeDurationMinutes?: number | null; mediaFormat?: string | null; queryOverride?: string; franchiseSeasons?: Array<{ season: number; titles: string[] }> | null }) =>
     ipcRenderer.invoke('p2p:search', params),
+  checkDubAvailability: (params: { title: string; aliases?: string[]; anilistId?: number | null; season?: number | null; episodeCount?: number | null; mediaFormat?: string | null; franchiseSeasons?: Array<{ season: number; titles: string[] }> | null; catalogDubLanguages?: string[] | null }) =>
+    ipcRenderer.invoke('p2p:check-dub', params),
   fetchReleaseDescription: (params: { providerId: string; url: string }) =>
     ipcRenderer.invoke('p2p:release-description', params) as Promise<string>,
   addDownload: (params: { item: import('./types').ReleaseSearchResult; title: string; anilistId?: number | null; episode?: number | null; season?: number | null; mediaFormat?: string | null; episodeCount?: number | null; mediaAliases?: string[]; franchiseSeasons?: Array<{ season: number; titles: string[] }>; targetFolder?: string; downloadRoot?: string }) =>
@@ -228,7 +239,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resumeDownload: (infoHash: string) => ipcRenderer.invoke('p2p:resume', infoHash),
   cancelDownload: (infoHash: string, removeFiles?: boolean) => ipcRenderer.invoke('p2p:cancel', infoHash, removeFiles),
   getTorrentDiagnostics: (infoHash: string) => ipcRenderer.invoke('p2p:get-diagnostics', infoHash) as Promise<string>,
-  setP2pLimits: (limits: { maxConcurrent?: number; seedMinutes?: number }) =>
+  setP2pLimits: (limits: { maxConcurrent?: number; downloadSpeedMBps?: number; uploadSpeedMBps?: number; seedMinutes?: number }) =>
     ipcRenderer.invoke('p2p:set-limits', limits),
   getP2pProviders: () => ipcRenderer.invoke('p2p:get-providers'),
   saveP2pProviders: (providers: import('./types').RssProvider[]) => ipcRenderer.invoke('p2p:save-providers', providers),

@@ -286,6 +286,58 @@ try {
     }
   });
 
+  await check('computeDiskUsage and computeStorageOverview skip .anime-center-staging and deduplicate hardlinks', async () => {
+    const foolRoot = path.join(sandbox, 'fool-night-root');
+    const foolDir = path.join(foolRoot, 'Fool Night');
+    const stagingDir = path.join(foolDir, '.anime-center-staging', 'Fool.Night.1080p');
+    mkdirp(foolDir);
+    mkdirp(stagingDir);
+
+    const ep1 = path.join(foolDir, 'Fool Night - 01.mkv');
+    const ep2 = path.join(foolDir, 'Fool Night - 02.mkv');
+    writeFileBytes(ep1, 1200);
+    writeFileBytes(ep2, 1800);
+    // Simulate leftover/active files inside .anime-center-staging — must not double-count episodes or bytes
+    writeFileBytes(path.join(stagingDir, 'Fool Night - 01.mkv'), 1200);
+    writeFileBytes(path.join(stagingDir, 'Fool Night - 02.mkv'), 1800);
+
+    const foolUsage = await computeDiskUsage(foolDir);
+    assert.strictEqual(foolUsage.episodeCount, 2, 'staging files excluded from episodeCount');
+    assert.strictEqual(foolUsage.totalBytes, 3000, 'staging files excluded from totalBytes');
+
+    const hardlinkDir = path.join(foolRoot, 'Hardlink Show');
+    mkdirp(hardlinkDir);
+    const hlPrimary = path.join(hardlinkDir, 'Show - 01.mkv');
+    const hlTwin = path.join(hardlinkDir, 'Show - 01 (Hardlink).mkv');
+    writeFileBytes(hlPrimary, 2500);
+    let hardlinkCreated = false;
+    try {
+      fs.linkSync(hlPrimary, hlTwin);
+      hardlinkCreated = true;
+    } catch {
+      hardlinkCreated = false;
+    }
+
+    if (hardlinkCreated) {
+      const hlUsage = await computeDiskUsage(hardlinkDir);
+      assert.strictEqual(hlUsage.episodeCount, 1, 'hardlinked duplicate inode not double-counted in episodeCount');
+      assert.strictEqual(hlUsage.totalBytes, 2500, 'hardlinked duplicate inode not double-counted in totalBytes');
+    }
+
+    const overview = await computeStorageOverview([foolRoot]);
+    const foolTitle = overview.titles.find((t) => t.folderPath === path.resolve(foolDir) || path.basename(t.folderPath) === 'Fool Night');
+    assert.ok(foolTitle, 'Fool Night appears in storage overview');
+    assert.strictEqual(foolTitle.episodeCount, 2);
+    assert.strictEqual(foolTitle.totalBytes, 3000);
+    if (hardlinkCreated) {
+      const hlTitle = overview.titles.find((t) => path.basename(t.folderPath) === 'Hardlink Show');
+      assert.ok(hlTitle, 'Hardlink Show appears in storage overview');
+      assert.strictEqual(hlTitle.episodeCount, 1);
+      assert.strictEqual(hlTitle.totalBytes, 2500);
+      assert.strictEqual(overview.totalBytes, 5500);
+    }
+  });
+
   console.log(`\nResults: ${results.pass} passed, ${results.fail} failed`);
   if (results.fail > 0) {
     process.exitCode = 1;

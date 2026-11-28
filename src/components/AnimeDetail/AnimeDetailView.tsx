@@ -8,13 +8,15 @@
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Bell, BellRing, Check, CheckCircle, ChevronDown, Compass, Copy, Download, Film, Heart, Play, Plus, Star, Trash2, Wand2, X } from 'lucide-react'
+import { AlertTriangle, Bell, BellRing, Check, CheckCircle, ChevronDown, Compass, Copy, Download, Film, Heart, Play, Plus, Star, Trash2, Volume2, Wand2, X } from 'lucide-react'
 import { DownloadFolderMenu } from '../common/DownloadFolderMenu'
+import type { TrailerModalTarget } from '../common/TrailerModal'
 import type {
   AnimeFolder,
   AppSettings,
   CatalogItem,
   CatalogRelatedTitle,
+  DubAvailabilityResult,
   FranchiseSeasonInfo,
   Episode,
   HeroBannerSources,
@@ -104,6 +106,7 @@ export interface AnimeDetailViewProps {
   onSelectGenre?: (genre: string) => void
   onOpenDownloads?: () => void
   onOpenSettings?: (tab?: SettingsTabId) => void
+  onWatchTrailer?: (target: TrailerModalTarget) => void
 }
 
 interface MergedEpisodeRow {
@@ -246,6 +249,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
   onSelectGenre,
   onOpenDownloads,
   onOpenSettings,
+  onWatchTrailer,
 }) => {
   const [details, setDetails] = useState<CatalogItem | null>(null)
   // Hero description expand-on-click (clamped to 3 lines by default). The
@@ -297,6 +301,8 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
   const [pickerState, setPickerState] = useState<{ episode: number | null } | null>(null)
   const [queueing, setQueueing] = useState(false)
   const [selectedDownloadRoot, setSelectedDownloadRoot] = useState<string | null>(null)
+  const [dubCheck, setDubCheck] = useState<DubAvailabilityResult | null>(null)
+  const [dubCheckLoading, setDubCheckLoading] = useState(false)
   const initialDownloadStartedRef = useRef<string | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   // Episodes section heading; page changes scroll back here so the first rows
@@ -394,6 +400,8 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     setQueueing(false)
     setEpisodePage(1)
     setDescriptionReaderOpen(false)
+    setDubCheck(null)
+    setDubCheckLoading(false)
     completedPromptedRef.current = false
   }, [source])
 
@@ -813,6 +821,59 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     !downloadedSeason &&
     downloadedCount === 0 &&
     (hero.status === 'NOT_YET_RELEASED' || releasedEpisodeCount === 0)
+
+  // Pre-download dub check: runs automatically for the active title once details
+  // (voice cast + franchise season context) settle, reusing cached indexer results.
+  const searchAliasesKey = searchAliases.join('\u0000')
+  const dubAudioPrefsKey = (settings.preferredTorrentAudioLanguages ?? ['en']).join(',')
+  useEffect(() => {
+    const checkApi = window.electronAPI?.checkDubAvailability
+    if (!checkApi || !hero.title.trim()) {
+      setDubCheck(null)
+      setDubCheckLoading(false)
+      return
+    }
+    if (anilistId != null && (detailsLoading || !franchiseSeasonLoaded)) {
+      return
+    }
+    let cancelled = false
+    setDubCheckLoading(true)
+    void checkApi({
+      title: hero.title,
+      aliases: searchAliases,
+      anilistId,
+      season: seasonHint,
+      episodeCount: details?.episodesCount ?? null,
+      mediaFormat: details?.format ?? hero.format ?? null,
+      franchiseSeasons: franchiseSeasonTitles,
+      catalogDubLanguages: details?.dubLanguages ?? null,
+    })
+      .then((res) => {
+        if (!cancelled) setDubCheck(res ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setDubCheck(null)
+      })
+      .finally(() => {
+        if (!cancelled) setDubCheckLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    anilistId,
+    hero.title,
+    hero.format,
+    detailsLoading,
+    franchiseSeasonLoaded,
+    details?.episodesCount,
+    details?.format,
+    details?.dubLanguages,
+    seasonHint,
+    searchAliasesKey,
+    p2pState?.enabled,
+    dubAudioPrefsKey,
+  ])
 
   // Resume target: first non-completed local episode, falling back to the
   // first episode for a full rewatch.
@@ -1979,6 +2040,47 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   <span>{hero.status === 'RELEASING' ? 'ONGOING' : hero.status.replace(/_/g, ' ')}</span>
                 </MetaChip>
               )}
+              {localFolder?.hasDubAudio ? (
+                <MetaChip
+                  title="Dubbed audio track detected in your local files"
+                  className="border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                >
+                  <Volume2 className="h-3 w-3 text-emerald-300" />
+                  <span>Dub Ready</span>
+                </MetaChip>
+              ) : dubCheckLoading ? (
+                <MetaChip
+                  title="Checking whether a dubbed release is available"
+                  className="border-white/10 bg-white/[0.04] text-zinc-400"
+                >
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-400" />
+                  <span>Checking Dub…</span>
+                </MetaChip>
+              ) : dubCheck?.hasDub === true ? (
+                <MetaChip
+                  title={
+                    dubCheck.source === 'releases'
+                      ? `Dub found in ${dubCheck.matchingReleasesCount} of ${dubCheck.totalReleasesCount} release(s)`
+                      : `${dubCheck.targetLanguageLabel} voice cast confirmed on AniList`
+                  }
+                  className="border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                >
+                  <Volume2 className="h-3 w-3 text-emerald-300" />
+                  <span>{dubCheck.targetLanguage === 'en' ? 'Dub Available' : `${dubCheck.targetLanguage.toUpperCase()} Dub Available`}</span>
+                </MetaChip>
+              ) : dubCheck?.hasDub === false ? (
+                <MetaChip
+                  title={
+                    dubCheck.source === 'releases'
+                      ? `Checked ${dubCheck.totalReleasesCount} release(s) — no ${dubCheck.targetLanguageLabel} dub found`
+                      : `No ${dubCheck.targetLanguageLabel} dub voice cast found on AniList`
+                  }
+                  className="border-amber-500/25 bg-amber-500/10 text-amber-200/90"
+                >
+                  <Volume2 className="h-3 w-3 text-amber-300/80" />
+                  <span>{dubCheck.targetLanguage === 'en' ? 'No Dub · Sub Only' : `No ${dubCheck.targetLanguage.toUpperCase()} Dub`}</span>
+                </MetaChip>
+              ) : null}
             </div>
 
             {(() => {
@@ -2064,6 +2166,25 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   {resumeStartAt && resumeProgress ? `Resume from ${formatTime(resumeProgress.currentTime)}` : isFeatureFilm ? 'Play movie' : 'Play'}
                 </span>
               </button>
+
+              {onWatchTrailer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onWatchTrailer({
+                      title: hero.title,
+                      anilistId,
+                      idMal: hero.idMal,
+                      trailer: details?.trailer ?? railItem?.trailer ?? null,
+                    })
+                  }
+                  title="Watch official anime trailer"
+                  className="btn-glass flex select-none items-center gap-2 rounded-xl px-4 py-3 text-xs font-bold text-zinc-200 transition-all hover:scale-[1.02] active:scale-[0.98]"
+                >
+                  <Film className="h-4 w-4 text-rose-300/90" />
+                  <span>Watch Trailer</span>
+                </button>
+              )}
 
               {anilistId != null && followEligible && (
                 <>
@@ -2432,6 +2553,25 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   <div className="relative aspect-[2/3] overflow-hidden bg-zinc-950">
                     {item.posterUrl ? <img src={item.posterUrl} alt="" loading="lazy" className="h-full w-full object-cover transition duration-300 group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-xs text-zinc-600">No poster</div>}
                     <span className={`absolute left-2 top-2 rounded-md border px-2 py-1 text-[9px] font-bold uppercase tracking-wide ${isCurrent ? 'border-violet-300/40 bg-violet-500/80 text-white' : 'border-black/20 bg-black/75 text-violet-100'}`}>{item.relationType.replace(/_/g, ' ')}</span>
+                    {onWatchTrailer && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onWatchTrailer({
+                            title,
+                            anilistId: item.anilistId,
+                            idMal: item.idMal,
+                            trailer: item.trailer ?? null,
+                          })
+                        }}
+                        title={`Watch trailer for ${title}`}
+                        className="absolute bottom-2 left-2 z-20 inline-flex items-center gap-1 rounded-lg border border-white/15 bg-black/75 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-md shadow-lg opacity-0 transition-all duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:border-rose-400/60 hover:bg-rose-600/90"
+                      >
+                        <Play className="h-2.5 w-2.5 fill-current" />
+                        <span>Watch Trailer</span>
+                      </button>
+                    )}
                   </div>
                   <div className="p-2.5">
                     <p className="line-clamp-2 min-h-9 text-xs font-semibold text-zinc-100">{title}</p>
@@ -2440,14 +2580,21 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                 </>
               )
               return isCurrent ? (
-                <div key={item.anilistId} aria-current="true" title="You are here" className="cursor-default overflow-hidden rounded-xl border border-violet-300/40 bg-[#171320] shadow-lg shadow-violet-950/30 ring-2 ring-violet-400/80">
+                <div key={item.anilistId} aria-current="true" title="You are here" className="group cursor-default overflow-hidden rounded-xl border border-violet-300/40 bg-[#171320] shadow-lg shadow-violet-950/30 ring-2 ring-violet-400/80">
                   {card}
                 </div>
               ) : (
-                <button
+                <div
                   key={item.anilistId}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onOpenRelated(item)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      onOpenRelated(item)
+                    }
+                  }}
                   onMouseEnter={() => {
                     if (relatedWarmTimerRef.current != null) window.clearTimeout(relatedWarmTimerRef.current)
                     relatedWarmTimerRef.current = window.setTimeout(() => {
@@ -2460,10 +2607,10 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       relatedWarmTimerRef.current = null
                     }
                   }}
-                  className="group overflow-hidden rounded-xl border border-white/10 bg-elevated text-left transition hover:-translate-y-0.5 hover:border-rose-300/40 hover:shadow-lg hover:shadow-rose-950/20"
+                  className="group cursor-pointer overflow-hidden rounded-xl border border-white/10 bg-elevated text-left transition hover:-translate-y-0.5 hover:border-rose-300/40 hover:shadow-lg hover:shadow-rose-950/20"
                 >
                   {card}
-                </button>
+                </div>
               )
             })}
           </div>

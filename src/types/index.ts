@@ -3,6 +3,7 @@ import type { WhisperEngineDownloadProgress } from '../../electron/types';
 
 export type {
   CatalogItem,
+  CatalogTrailer,
   CatalogRelatedTitle,
   FranchiseSeasonEntry,
   FranchiseSeasonInfo,
@@ -37,7 +38,7 @@ export interface FolderDiskSpace {
   totalBytes: number | null;
 }
 
-import type { CatalogItem, CatalogRelatedTitle, AiringEntry, DiscoverCatalogPage, GenrePickRail, FranchiseSeasonEntry } from '../../electron/catalog';
+import type { CatalogItem, CatalogTrailer, CatalogRelatedTitle, AiringEntry, DiscoverCatalogPage, GenrePickRail, FranchiseSeasonEntry } from '../../electron/catalog';
 import type { HeroBannerSources, RemoteEpisodeInfo, RemoteEpisodesResult } from '../../electron/aniZip';
 import type { UserLibraryEntry, UserListStatus } from '../../electron/userLibrary';
 import type {
@@ -50,6 +51,8 @@ import type {
   OnlineSubtitleResult,
   SubtitleSearchResponse,
   SubtitleActionResult,
+  OsNotificationClickPayload,
+  DubAvailabilityResult,
 } from '../../electron/types';
 
 export interface StreamInfo {
@@ -164,6 +167,7 @@ export interface ElectronAPI {
   isFullScreen: () => Promise<boolean>;
   onFullScreenChange: (callback: (isFull: boolean) => void) => () => void;
   onWindowFocusRestored?: (callback: () => void) => () => void;
+  onOsNotificationClicked?: (callback: (payload: OsNotificationClickPayload) => void) => () => void;
   syncPlayerCursor?: () => void;
   /** Fired on progressive episodes-pipeline pushes (first snapshot, hedge
    *  page, retries, final) — the payload is delivered with the event. */
@@ -180,6 +184,8 @@ export interface ElectronAPI {
   searchCatalog: (query: string) => Promise<CatalogItem[]>;
   getDiscoverCatalog: (params: import('../../electron/types').DiscoverCatalogParams) => Promise<DiscoverCatalogPage>;
   getCatalogDetails: (anilistId: number) => Promise<CatalogItem | null>;
+  getAnimeTrailer?: (params: { anilistId?: number | null; idMal?: number | null; title?: string | null }) => Promise<CatalogTrailer | null>;
+  getTrailerEmbedUrl?: (trailer: { id: string; site?: string }) => Promise<string>;
   getUpdatedAgeRatings: () => Promise<Record<string, number>>;
   onAgeRatingsUpdated: (callback: (ratings: Record<string, number>) => void) => () => void;
   getCatalogFranchise: (anilistId: number) => Promise<CatalogRelatedTitle[]>;
@@ -222,6 +228,7 @@ export interface ElectronAPI {
   disableP2p: () => Promise<{ success: boolean }>;
   getVpnStatus: () => Promise<VpnStatus>;
   searchReleases: (params: { title: string; aliases?: string[]; anilistId?: number | null; season?: number | null; part?: number | null; episode?: number | null; episodeCount?: number | null; episodeDurationMinutes?: number | null; mediaFormat?: string | null; queryOverride?: string; franchiseSeasons?: FranchiseSeasonEntry[] | null }) => Promise<ReleaseSearchResponse>;
+  checkDubAvailability?: (params: { title: string; aliases?: string[]; anilistId?: number | null; season?: number | null; episodeCount?: number | null; mediaFormat?: string | null; franchiseSeasons?: FranchiseSeasonEntry[] | null; catalogDubLanguages?: string[] | null }) => Promise<DubAvailabilityResult>;
   getCatalogFranchiseSeasons?: (anilistId: number) => Promise<{ ownSeason: number | null; chain: FranchiseSeasonEntry[] } | null>;
   fetchReleaseDescription: (params: { providerId: string; url: string }) => Promise<string>;
   addDownload: (params: { item: ReleaseSearchResult; title: string; anilistId?: number | null; episode?: number | null; season?: number | null; mediaFormat?: string | null; episodeCount?: number | null; mediaAliases?: string[]; franchiseSeasons?: FranchiseSeasonEntry[]; targetFolder?: string; downloadRoot?: string }) => Promise<{ success: boolean; infoHash?: string; error?: string }>;

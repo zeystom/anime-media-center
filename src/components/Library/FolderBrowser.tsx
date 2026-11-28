@@ -1,9 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Film, Search, Star, X, ArrowDownToLine, CheckCircle2, FolderOpen, ArrowUpDown, Heart, Bell } from 'lucide-react';
 import { AnimeFolder, PlaybackProgress, UserLibraryEntry, UserListStatus } from '../../types';
 import type { FavouriteAnime, FollowedAnime, LibraryCollectionFilter } from '../../types/notifications';
 import { cleanSeriesTitle, formatFileSize, isFolderMovie } from '../../utils/format';
 import { GlassSelect } from '../common/GlassSelect';
+import {
+  AnimeHoverCardPortal,
+  isPointerOverElement,
+  preloadHoverBanner,
+  registerHoverCardAnchor,
+  registerPendingHoverCancel,
+  scheduleScrollSettleHoverCheck,
+  syncPointerPosition,
+} from '../common/AnimeHoverCard';
+import { isScrollActive } from '../../utils/scrollState';
+import type { TrailerModalTarget } from '../common/TrailerModal';
 
 interface FolderBrowserProps {
   libraryRoot?: string;
@@ -19,6 +30,7 @@ interface FolderBrowserProps {
   onRefresh: () => void;
   /** Card click navigates to the unified title page — episodes live there. */
   onOpenFolderDetails: (folder: AnimeFolder, collectionOnly?: boolean) => void;
+  onWatchTrailer?: (target: TrailerModalTarget) => void;
 }
 
 type LibraryAnimeFolder = AnimeFolder & { collectionOnly?: boolean };
@@ -96,6 +108,133 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [collectionFilter, setCollectionFilter] = useState<CollectionFilter>('all');
   const libraryWarmTimerRef = useRef<number | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const [hoveredFolderOpen, setHoveredFolderOpen] = useState(false);
+  const [hoveredFolderState, setHoveredFolderState] = useState<{
+    folder: LibraryAnimeFolder;
+    displayTitle: string;
+    posterSrc: string | null;
+    displayScore: number | null;
+    idMal: number | null;
+    anchorEl: HTMLElement;
+  } | null>(null);
+  const hoveredFolderOpenRef = useRef(hoveredFolderOpen);
+  hoveredFolderOpenRef.current = hoveredFolderOpen;
+  const hoveredFolderStateRef = useRef(hoveredFolderState);
+  hoveredFolderStateRef.current = hoveredFolderState;
+  const shelfGridRef = useRef<HTMLDivElement | null>(null);
+  const folderEntryLookupRef = useRef(
+    new Map<
+      string,
+      {
+        folder: LibraryAnimeFolder;
+        displayTitle: string;
+        posterSrc: string | null;
+        displayScore: number | null;
+        idMal: number | null;
+      }
+    >(),
+  );
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current != null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current != null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelHoverClose = useCallback(() => {
+    if (hoverCloseTimerRef.current != null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    if (hoverOpenTimerRef.current != null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current != null) window.clearTimeout(hoverCloseTimerRef.current);
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setHoveredFolderOpen(false);
+    }, 140);
+  }, []);
+
+  const closeHoveredFolderAnimated = useCallback(() => {
+    clearHoverTimers();
+    setHoveredFolderOpen(false);
+  }, [clearHoverTimers]);
+
+  const closeHoveredFolderImmediate = useCallback(() => {
+    clearHoverTimers();
+    setHoveredFolderOpen(false);
+    setHoveredFolderState(null);
+  }, [clearHoverTimers]);
+
+  const handleHoverFolderExited = useCallback(() => {
+    setHoveredFolderState(null);
+  }, []);
+
+  const cancelPendingFolderOpen = useCallback(() => {
+    if (hoverOpenTimerRef.current != null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (libraryWarmTimerRef.current != null) {
+      window.clearTimeout(libraryWarmTimerRef.current);
+      libraryWarmTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => registerPendingHoverCancel(cancelPendingFolderOpen), [cancelPendingFolderOpen]);
+
+  const armFolderHover = useCallback(
+    (
+      anchorEl: HTMLElement,
+      entry: {
+        folder: LibraryAnimeFolder;
+        displayTitle: string;
+        posterSrc: string | null;
+        displayScore: number | null;
+        idMal: number | null;
+      },
+      delayMs: number,
+    ) => {
+      cancelHoverClose();
+      if (isScrollActive()) {
+        scheduleScrollSettleHoverCheck(160);
+        return;
+      }
+      if (entry.folder.anilistId != null) {
+        if (libraryWarmTimerRef.current != null) window.clearTimeout(libraryWarmTimerRef.current);
+        const id = entry.folder.anilistId;
+        libraryWarmTimerRef.current = window.setTimeout(() => {
+          window.electronAPI?.warmRemoteEpisodes?.(id);
+        }, 180);
+      }
+      if (hoveredFolderStateRef.current?.folder.folderPath === entry.folder.folderPath) {
+        setHoveredFolderOpen(true);
+        return;
+      }
+      preloadHoverBanner(entry.folder.bannerUrl);
+      if (hoverOpenTimerRef.current != null) window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = window.setTimeout(() => {
+        hoverOpenTimerRef.current = null;
+        if (!isScrollActive() && isPointerOverElement(anchorEl)) {
+          setHoveredFolderState({ ...entry, anchorEl });
+          setHoveredFolderOpen(true);
+        }
+      }, delayMs);
+    },
+    [cancelHoverClose],
+  );
 
   useEffect(() => {
     if (!initialFilter) return;
@@ -106,7 +245,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
   useEffect(() => () => {
     if (libraryWarmTimerRef.current != null) window.clearTimeout(libraryWarmTimerRef.current);
-  }, []);
+    clearHoverTimers();
+  }, [clearHoverTimers]);
 
   const titleKey = (value: string) => value.toLocaleLowerCase().replace(/\b(season|s)\s*\d+\b/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
   const matchesAnime = (folder: AnimeFolder, item: { anilistId: number | null; title: string; titleKey?: string }) =>
@@ -314,6 +454,28 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     }
   }, [filteredFolders, sortMode, history]);
 
+  useEffect(() => {
+    const grid = shelfGridRef.current;
+    if (!grid) return;
+    const cleanups: Array<() => void> = [];
+    grid.querySelectorAll<HTMLElement>('[data-hover-card-anchor]').forEach((el) => {
+      const folderPath = el.dataset.folderPath;
+      if (!folderPath) return;
+      cleanups.push(
+        registerHoverCardAnchor(el, () => {
+          if (hoveredFolderOpenRef.current && hoveredFolderStateRef.current?.folder.folderPath === folderPath) {
+            return;
+          }
+          const entry = folderEntryLookupRef.current.get(folderPath);
+          if (entry) armFolderHover(el, entry, 60);
+        }),
+      );
+    });
+    return () => {
+      cleanups.forEach((cleanup) => cleanup());
+    };
+  }, [sortedFolders, armFolderHover]);
+
   return (
     <div className="min-h-full w-full px-6 py-7 2xl:px-8">
       <section className="relative mb-6 flex h-[160px] flex-col justify-center overflow-hidden rounded-[26px] border border-white/[0.08] bg-[#0F0B15] px-6 shadow-2xl shadow-black/20 md:h-[168px] md:px-9">
@@ -452,7 +614,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
           {/* Poster shelf: card click opens the unified title page */}
           {sortedFolders.length > 0 ? (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-5 pt-2 pb-4 sm:grid-cols-[repeat(auto-fill,minmax(168px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(178px,1fr))]">
+            <div ref={shelfGridRef} className="grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-5 pt-2 pb-4 sm:grid-cols-[repeat(auto-fill,minmax(168px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(178px,1fr))]">
               {sortedFolders.map((folder) => {
                 const stat = folderWatchStats(folder, history);
                 const displayTitle = folder.canonicalTitle || cleanSeriesTitle(folder.folderName) || folder.folderName;
@@ -464,25 +626,38 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 const posterSrc = folder.posterUrl
                   || (folder.anilistId != null ? collectionPosters.get(folder.anilistId) || null : null)
                   || folder.episodes[0]?.kitsuThumbnail
-                  || folder.episodes[0]?.thumbnailUrl;
+                  || folder.episodes[0]?.thumbnailUrl
+                  || null;
+                const collectionAverage = folder.anilistId != null ? collectionScores.get(folder.anilistId) : undefined;
+                const displayScore = folder.averageScore ?? collectionAverage ?? null;
+                const hoverEntry = {
+                  folder,
+                  displayTitle,
+                  posterSrc,
+                  displayScore,
+                  idMal: userEntry?.idMal ?? null,
+                };
+                folderEntryLookupRef.current.set(folder.folderPath, hoverEntry);
 
                 return (
                   <div
                     key={folder.folderPath}
-                    onClick={() => onOpenFolderDetails(folder, Boolean(folder.collectionOnly))}
-                    onMouseEnter={() => {
-                      if (folder.anilistId == null) return;
-                      if (libraryWarmTimerRef.current != null) window.clearTimeout(libraryWarmTimerRef.current);
-                      const id = folder.anilistId;
-                      libraryWarmTimerRef.current = window.setTimeout(() => {
-                        window.electronAPI?.warmRemoteEpisodes?.(id);
-                      }, 180);
+                    data-hover-card-anchor="true"
+                    data-folder-path={folder.folderPath}
+                    onClick={() => {
+                      closeHoveredFolderImmediate();
+                      onOpenFolderDetails(folder, Boolean(folder.collectionOnly));
+                    }}
+                    onMouseEnter={(e) => {
+                      syncPointerPosition(e.clientX, e.clientY);
+                      armFolderHover(e.currentTarget, hoverEntry, 340);
                     }}
                     onMouseLeave={() => {
                       if (libraryWarmTimerRef.current != null) {
                         window.clearTimeout(libraryWarmTimerRef.current);
                         libraryWarmTimerRef.current = null;
                       }
+                      scheduleHoverClose();
                     }}
                     className="group relative aspect-[2/3] min-w-0 cursor-pointer select-none transition-transform duration-300 ease-out hover:-translate-y-1 hover:scale-[1.015] active:scale-[0.99]"
                   >
@@ -587,8 +762,13 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                         )}
                       </div>
 
-                      {(isFavourite(folder) || isFollowed(folder)) && (
+                      {(isFavourite(folder) || isFollowed(folder) || folder.hasDubAudio) && (
                         <div className="absolute left-2.5 top-10 z-10 flex flex-wrap gap-1.5 pointer-events-none">
+                          {folder.hasDubAudio && (
+                            <span title="Dubbed audio track available" className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold bg-emerald-600/90 text-white shadow-md border border-emerald-400/40 backdrop-blur">
+                              DUB
+                            </span>
+                          )}
                           {isFavourite(folder) && <span title="Favourite" className="flex h-6 w-6 items-center justify-center rounded-md border border-rose-300/30 bg-rose-950/85 text-rose-100 shadow-md backdrop-blur"><Heart className="h-3.5 w-3.5 fill-current" /></span>}
                           {isFollowed(folder) && <span title="Followed for new episode alerts" className="flex h-6 w-6 items-center justify-center rounded-md border border-emerald-300/30 bg-emerald-950/85 text-emerald-100 shadow-md backdrop-blur"><Bell className="h-3.5 w-3.5" /></span>}
                         </div>
@@ -597,10 +777,6 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       {/* Bottom Text, Watch Progress & Score */}
                       <div className="absolute bottom-0 left-0 right-0 p-3 pointer-events-none z-10 flex flex-col justify-end space-y-1.5">
                         {(() => {
-                          // Collection-only pseudo-folders are built without a
-                          // score — the catalog-details loader fills it in.
-                          const collectionAverage = folder.anilistId != null ? collectionScores.get(folder.anilistId) : undefined;
-                          const displayScore = folder.averageScore ?? collectionAverage ?? null;
                           if (!displayScore && !userEntry?.score) return null;
                           return (
                             <div className="flex">
@@ -667,6 +843,37 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             )
           )}
         </div>
+      )}
+
+      {hoveredFolderState && (
+        <AnimeHoverCardPortal
+          anchorEl={hoveredFolderState.anchorEl}
+          open={hoveredFolderOpen}
+          data={{
+            anilistId: hoveredFolderState.folder.anilistId ?? null,
+            idMal: hoveredFolderState.idMal,
+            title: hoveredFolderState.displayTitle,
+            posterUrl: hoveredFolderState.posterSrc,
+            bannerUrl: hoveredFolderState.folder.bannerUrl ?? null,
+            description: hoveredFolderState.folder.synopsis ?? null,
+            format: isFolderMovie(hoveredFolderState.folder) ? 'MOVIE' : 'TV',
+            episodesCount: hoveredFolderState.folder.totalEpisodes || hoveredFolderState.folder.episodes.length || null,
+            localEpisodesCount: hoveredFolderState.folder.collectionOnly ? null : hoveredFolderState.folder.episodes.length,
+            averageScore: hoveredFolderState.displayScore,
+            genres: hoveredFolderState.folder.genres,
+            isLocal: !hoveredFolderState.folder.collectionOnly,
+            hasDubAudio: hoveredFolderState.folder.hasDubAudio,
+          }}
+          onPrimaryClick={() => {
+            const targetFolder = hoveredFolderState.folder;
+            closeHoveredFolderImmediate();
+            onOpenFolderDetails(targetFolder, Boolean(targetFolder.collectionOnly));
+          }}
+          onClose={closeHoveredFolderAnimated}
+          onExited={handleHoverFolderExited}
+          onPointerEnterCard={cancelHoverClose}
+          onPointerLeaveCard={scheduleHoverClose}
+        />
       )}
     </div>
   );

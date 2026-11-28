@@ -102,12 +102,14 @@ function listReleaseFolders(rootDir: string, maxDepth = MAX_SCAN_DEPTH): string[
 /**
  * Recursively sums file sizes under `dir` and counts episode files whose name
  * ends with one of `extensions`. All files (videos, subtitles, extras, ...)
- * count toward totalBytes since they all occupy disk space. Unreadable
- * entries are skipped rather than failing the whole computation.
+ * count toward totalBytes since they all occupy disk space. Skips ignored
+ * directories (such as `.anime-center-staging`) and deduplicates hardlinked
+ * inodes so staging/hardlinks never double-count episodes or disk usage.
  */
 function computeFolderStatsSync(dir: string, extensions: readonly string[]): { totalBytes: number; episodeCount: number } {
   let totalBytes = 0;
   let episodeCount = 0;
+  const seenInodes = new Set<string>();
 
   const walk = (current: string) => {
     let entries: fs.Dirent[] = [];
@@ -117,18 +119,25 @@ function computeFolderStatsSync(dir: string, extensions: readonly string[]): { t
       return;
     }
     for (const entry of entries) {
-      const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        walk(fullPath);
+        if (IGNORED_DIR_PATTERN.test(entry.name)) continue;
+        walk(path.join(current, entry.name));
         continue;
       }
-      let size = 0;
+      const fullPath = path.join(current, entry.name);
+      let stat: fs.Stats;
       try {
-        size = fs.statSync(fullPath).size;
+        stat = fs.statSync(fullPath);
       } catch {
         continue;
       }
-      totalBytes += size;
+      if (!stat.isFile()) continue;
+      if (stat.nlink > 1 && stat.ino > 0) {
+        const inodeKey = `${stat.dev}:${stat.ino}`;
+        if (seenInodes.has(inodeKey)) continue;
+        seenInodes.add(inodeKey);
+      }
+      totalBytes += stat.size;
       if (extensions.some((ext) => entry.name.toLowerCase().endsWith(ext))) {
         episodeCount++;
       }

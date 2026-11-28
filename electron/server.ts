@@ -228,6 +228,8 @@ export class LocalStreamServer {
       this.handleFont(req, res, pathname);
     } else if (pathname === '/pgs') {
       this.handlePgs(req, res, parsedUrl.query);
+    } else if (pathname === '/trailer') {
+      this.handleTrailer(res, parsedUrl.query);
     } else if (pathname === '/status') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ status: 'ok', port: this.port }));
@@ -670,6 +672,58 @@ export class LocalStreamServer {
       'Cache-Control': 'public, max-age=86400',
     });
     res.end(png);
+  }
+
+  private handleTrailer(res: http.ServerResponse, query: any) {
+    const rawId = typeof query?.id === 'string' ? query.id.trim() : '';
+    const rawSite = typeof query?.site === 'string' ? query.site.trim().toLowerCase() : 'youtube';
+    if (!/^[A-Za-z0-9_-]{5,32}$/.test(rawId)) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Invalid trailer ID');
+      return;
+    }
+
+    const embedSrc = rawSite === 'dailymotion'
+      ? `https://www.dailymotion.com/embed/video/${encodeURIComponent(rawId)}?autoplay=1`
+      : `https://www.youtube.com/embed/${encodeURIComponent(rawId)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`;
+
+    // Serving the iframe from local http://127.0.0.1 gives YouTube a valid HTTP
+    // Origin and Referer in packaged Electron builds (avoids Error 153 on file://).
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <title>Kaiko Trailer</title>
+  <style>
+    html, body, iframe {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      border: 0;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+  <iframe
+    src="${embedSrc}"
+    title="Anime Trailer"
+    referrerpolicy="strict-origin-when-cross-origin"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    allowfullscreen
+  ></iframe>
+</body>
+</html>`;
+
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Cache-Control': 'no-store',
+    });
+    res.end(html);
   }
 
   stopActiveStreams() {

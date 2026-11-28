@@ -17,10 +17,11 @@ import {
   Pause,
   Play,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react'
-import type { AnimeFolder, P2pState, StorageOverview, StorageTitleUsage, TorrentJob, TorrentJobStatus } from '../../types'
+import type { AnimeFolder, AppSettings, P2pState, StorageOverview, StorageTitleUsage, TorrentJob, TorrentJobStatus } from '../../types'
 import { formatFileSize } from '../../utils/format'
 import { showGlobalToast } from '../Toast'
 import { useDeveloperMode } from '../../utils/devMode'
@@ -28,6 +29,9 @@ import { useDeveloperMode } from '../../utils/devMode'
 interface DownloadsViewProps {
   onRefreshLibrary: () => void
   folders: AnimeFolder[]
+  settings?: AppSettings
+  onOpenTorrentSettings?: () => void
+  onOpenAnimeFolder?: (folderPath: string, anilistId?: number | null) => void
 }
 
 /** Sort rank for queue ordering: active first, then queued, then terminal. */
@@ -77,7 +81,24 @@ function formatSpeedMBs(bytesPerSecond: number): string {
   return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`
 }
 
-export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, folders }) => {
+function formatJobScopeBadge(job: TorrentJob): string | null {
+  if (Array.isArray(job.episodes) && job.episodes.length > 1) {
+    const sorted = [...new Set(job.episodes)].sort((a, b) => a - b)
+    const contiguous = sorted[sorted.length - 1] - sorted[0] === sorted.length - 1
+    return contiguous ? `EP ${sorted[0]}–${sorted[sorted.length - 1]}` : `${sorted.length} EPS`
+  }
+  if (job.episode != null) return `EP ${job.episode}`
+  if (job.season != null) return `SEASON ${job.season}`
+  return null
+}
+
+export const DownloadsView: React.FC<DownloadsViewProps> = ({
+  onRefreshLibrary,
+  folders,
+  settings,
+  onOpenTorrentSettings,
+  onOpenAnimeFolder,
+}) => {
   const [overview, setOverview] = useState<StorageOverview | null>(null)
   const [loading, setLoading] = useState<boolean>(false)
   const [confirmTarget, setConfirmTarget] = useState<StorageTitleUsage | null>(null)
@@ -131,21 +152,27 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
     }
   }, [])
 
-  // A download that finishes while this tab is open must surface in the
-  // storage overview: its folder only becomes a "release folder" once the
-  // files leave the staging directory, so the snapshot taken at mount is
-  // stale from then on. Reload whenever the set of active jobs changes
-  // (job added, finished and removed, cancelled).
-  const activeJobsKeyRef = useRef<string>('')
+  // Reload storage overview whenever any job status changes (e.g. downloading ->
+  // seeding/completed -> deleted) plus a short post-cleanup follow-up so
+  // .anime-center-staging removal is always reflected cleanly.
+  const jobsSigRef = useRef<string | null>(null)
   useEffect(() => {
-    const key = (p2pState?.jobs ?? [])
-      .filter((job) => STATUS_ACTIVE[job.status])
-      .map((job) => job.infoHash)
+    if (!p2pState) return
+    const sig = p2pState.jobs
+      .map((job) => `${job.infoHash}:${job.status}`)
       .sort()
-      .join(',')
-    const previous = activeJobsKeyRef.current
-    activeJobsKeyRef.current = key
-    if (previous !== '' && key !== previous) loadOverview()
+      .join('|')
+    if (jobsSigRef.current === null) {
+      jobsSigRef.current = sig
+      return
+    }
+    if (sig === jobsSigRef.current) return
+    jobsSigRef.current = sig
+    void loadOverview()
+    const timer = window.setTimeout(() => {
+      void loadOverview()
+    }, 450)
+    return () => window.clearTimeout(timer)
   }, [p2pState, loadOverview])
 
   const handlePauseResume = async (job: TorrentJob) => {
@@ -274,9 +301,24 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
   }, [p2pState])
 
   const activeJobCount = sortedJobs.filter((j) => STATUS_ACTIVE[j.status]).length
+  const failedJobs = sortedJobs.filter((j) => j.status === 'error')
   const downloadingJobs = sortedJobs.filter((j) => j.status === 'downloading')
+  const seedingOrDownloadingJobs = sortedJobs.filter((j) => j.status === 'downloading' || j.status === 'seeding')
   const totalDownloadSpeed = downloadingJobs.reduce((acc, j) => acc + (j.downloadSpeed || 0), 0)
-  const totalUploadSpeed = downloadingJobs.reduce((acc, j) => acc + (j.uploadSpeed || 0), 0)
+  const totalUploadSpeed = seedingOrDownloadingJobs.reduce((acc, j) => acc + (j.uploadSpeed || 0), 0)
+  const dlCapMBs = settings?.downloadSpeedLimitMBps && settings.downloadSpeedLimitMBps > 0 ? settings.downloadSpeedLimitMBps : 0
+  const ulCapMBs = settings?.uploadSpeedLimitMBps && settings.uploadSpeedLimitMBps > 0 ? settings.uploadSpeedLimitMBps : 0
+
+  const handleClearFailedJobs = async () => {
+    const api = window.electronAPI
+    if (!api?.cancelDownload || failedJobs.length === 0) return
+    for (const job of failedJobs) {
+      try {
+        await api.cancelDownload(job.infoHash, true)
+      } catch {}
+    }
+    showGlobalToast(`Cleared ${failedJobs.length} failed ${failedJobs.length === 1 ? 'job' : 'jobs'} from queue`, 'info')
+  }
 
   // Queue-card covers: match a scanned library folder by anilistId; for jobs
   // of titles not yet in the library, fetch the poster via catalog details
@@ -386,19 +428,37 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
                     ? `↓ ${formatSpeedMBs(totalDownloadSpeed)} · ↑ ${formatSpeedMBs(totalUploadSpeed)}`
                     : 'Enable P2P in Settings'}
                 </p>
+                {(dlCapMBs > 0 || ulCapMBs > 0) && (
+                  <p className="mt-0.5 truncate text-[11px] text-rose-300/80">
+                    Limit: {dlCapMBs > 0 ? `↓ ${dlCapMBs} MB/s` : '↓ ∞'} · {ulCapMBs > 0 ? `↑ ${ulCapMBs} MB/s` : '↑ ∞'}
+                  </p>
+                )}
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={loadOverview}
-              disabled={loading || !hasOverviewApi}
-              className="inline-flex shrink-0 select-none items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.05] px-3.5 py-2 text-xs font-bold text-zinc-200 transition hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-white disabled:opacity-50"
-              title="Rescan storage usage"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-rose-300' : 'text-zinc-300'}`} />
-              <span>Refresh</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {onOpenTorrentSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenTorrentSettings}
+                  className="btn-glass inline-flex shrink-0 select-none items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-zinc-200"
+                  title="Torrent speed limits & settings"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-300" />
+                  <span className="hidden sm:inline">Limits</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={loadOverview}
+                disabled={loading || !hasOverviewApi}
+                className="inline-flex shrink-0 select-none items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.05] px-3.5 py-2 text-xs font-bold text-zinc-200 transition hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-white disabled:opacity-50"
+                title="Rescan storage usage"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-rose-300' : 'text-zinc-300'}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -439,10 +499,24 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
               const libraryFolder = folders.find((f) => f.folderPath === title.folderPath)
               const poster = libraryFolder?.posterUrl || null
               const displayTitle = libraryFolder?.canonicalTitle || title.folderName
+              const canOpen = Boolean(onOpenAnimeFolder && (libraryFolder || title.folderPath))
               return (
                 <div
                   key={title.folderPath}
-                  className="group flex items-center gap-3.5 rounded-2xl border border-white/[0.07] bg-[#0F0B15]/75 px-3.5 py-3 transition-all hover:border-rose-400/30 hover:bg-[#161020]/90 2xl:gap-4 2xl:px-4 2xl:py-3.5"
+                  onClick={() => {
+                    if (canOpen) onOpenAnimeFolder?.(title.folderPath, libraryFolder?.anilistId ?? null)
+                  }}
+                  role={canOpen ? 'button' : undefined}
+                  tabIndex={canOpen ? 0 : undefined}
+                  onKeyDown={(e) => {
+                    if (canOpen && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault()
+                      onOpenAnimeFolder?.(title.folderPath, libraryFolder?.anilistId ?? null)
+                    }
+                  }}
+                  className={`group flex items-center gap-3.5 rounded-2xl border border-white/[0.07] bg-[#0F0B15]/75 px-3.5 py-3 transition-all hover:border-rose-400/30 hover:bg-[#161020]/90 2xl:gap-4 2xl:px-4 2xl:py-3.5 ${
+                    canOpen ? 'cursor-pointer' : ''
+                  }`}
                 >
                   {poster ? (
                     <img
@@ -471,14 +545,24 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setConfirmTarget(title)}
-                    title="Delete files from PC"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 text-rose-300 transition-all hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-rose-100 2xl:h-10 2xl:w-10"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => window.electronAPI?.openFolderInExplorer?.(title.folderPath)}
+                      title="Open folder in Explorer"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-zinc-300 transition-all hover:bg-white/[0.12] hover:text-white 2xl:h-10 2xl:w-10"
+                    >
+                      <FolderOpen className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmTarget(title)}
+                      title="Delete files from PC"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 text-rose-300 transition-all hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-rose-100 2xl:h-10 2xl:w-10"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               )
             })}
@@ -495,12 +579,23 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
               {sortedJobs.length}
             </span>
           </div>
-          {p2pState?.enabled && sortedJobs.length > 0 && (
-            <p className="text-xs text-zinc-400">
-              {activeJobCount} active · ↓ {formatSpeedMBs(totalDownloadSpeed)} · ↑{' '}
-              {formatSpeedMBs(totalUploadSpeed)}
-            </p>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {failedJobs.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearFailedJobs}
+                className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-semibold text-red-200 transition-colors hover:bg-red-500/20"
+              >
+                Clear failed ({failedJobs.length})
+              </button>
+            )}
+            {p2pState?.enabled && sortedJobs.length > 0 && (
+              <p className="text-xs text-zinc-400">
+                {activeJobCount} active · ↓ {formatSpeedMBs(totalDownloadSpeed)} · ↑{' '}
+                {formatSpeedMBs(totalUploadSpeed)}
+              </p>
+            )}
+          </div>
         </div>
 
         {!hasP2pApi ? (
@@ -541,6 +636,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
                 job.status === 'seeding'
               const canResume = job.status === 'paused'
               const isCompleted = job.status === 'completed'
+              const isSeeding = job.status === 'seeding'
+              const scopeBadge = formatJobScopeBadge(job)
               const confirming = confirmCancelHash === job.infoHash
               const progressPct = Math.max(0, Math.min(100, job.progress || 0))
               const showSpeeds = (job.downloadSpeed || 0) > 0 || (job.uploadSpeed || 0) > 0
@@ -572,14 +669,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
                         >
                           {job.title || job.name}
                         </p>
-                        {job.episode != null && (
+                        {scopeBadge && (
                           <span className="shrink-0 rounded-md border border-white/10 bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-bold text-zinc-200">
-                            EP {job.episode}
-                          </span>
-                        )}
-                        {job.episode == null && job.season != null && (
-                          <span className="shrink-0 rounded-md border border-white/10 bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-bold text-zinc-200">
-                            SEASON {job.season}
+                            {scopeBadge}
                           </span>
                         )}
                         <span
@@ -600,6 +692,11 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
                           </>
                         )}
                       </p>
+                      {job.status === 'error' && job.error && (
+                        <p className="mt-1.5 line-clamp-2 rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1 text-[11px] text-red-200">
+                          {job.error}
+                        </p>
+                      )}
                       {job.releaseTitle && (
                         <p className="mt-1 line-clamp-2 text-[10px] text-zinc-400 2xl:text-xs" title={job.releaseTitle}>
                           Release: {job.releaseTitle}
@@ -633,7 +730,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
                           {canResume ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
                         </button>
                       )}
-                      {isCompleted && (
+                      {(isCompleted || isSeeding) && (
                         <>
                           <button
                             type="button"
@@ -645,20 +742,27 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({ onRefreshLibrary, 
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleRemoveJob(job.infoHash)}
+                            onClick={() => handleRemoveJob(job.infoHash, false)}
                             disabled={cancellingHash === job.infoHash}
-                            title="Clear from queue (files stay on disk)"
+                            title={isSeeding ? 'Stop seeding (files stay in library)' : 'Clear from queue (files stay on disk)'}
                             className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-zinc-400 transition-colors hover:bg-white/[0.12] hover:text-white disabled:opacity-50"
                           >
                             <X className="h-4 w-4" />
                           </button>
                         </>
                       )}
-                      {!isCompleted && (
+                      {!isCompleted && !isSeeding && (
                         <button
                           type="button"
-                          onClick={() => { setDiscardPartial(false); setConfirmCancelHash(job.infoHash) }}
-                          title="Remove from queue (files stay on disk)"
+                          onClick={() => {
+                            if (job.status === 'error') {
+                              void handleRemoveJob(job.infoHash, true)
+                              return
+                            }
+                            setDiscardPartial(false)
+                            setConfirmCancelHash(job.infoHash)
+                          }}
+                          title={job.status === 'error' ? 'Remove failed download' : 'Remove from queue (files stay on disk)'}
                           className="flex h-8 w-8 items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 text-rose-300 transition-colors hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-rose-100"
                         >
                           <X className="h-4 w-4" />

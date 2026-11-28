@@ -26,6 +26,7 @@ import {
   Sparkles,
   Subtitles,
   Volume2,
+  Bell,
 } from 'lucide-react';
 import { AppSettings, type DefaultSubtitleType, type DefaultTopSubMode } from '../types';
 import type { P2pState, RssProvider, UpdaterState, UpdateInfoPayload, FolderDiskSpace } from '../types';
@@ -218,9 +219,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [p2pBusy, setP2pBusy] = useState(false);
   const [showP2pConsent, setShowP2pConsent] = useState(false);
 
-  // Limits draft (kept as strings while typing; committed via setP2pLimits on blur)
+  // Limits draft (kept as strings while typing; committed on blur/Enter or preset click)
   const [limitMaxConcurrent, setLimitMaxConcurrent] = useState('2');
   const [limitSeedMinutes, setLimitSeedMinutes] = useState('0');
+  const [limitDownloadMBps, setLimitDownloadMBps] = useState(
+    settings.downloadSpeedLimitMBps && settings.downloadSpeedLimitMBps > 0 ? String(settings.downloadSpeedLimitMBps) : ''
+  );
+  const [limitUploadMBps, setLimitUploadMBps] = useState(
+    settings.uploadSpeedLimitMBps && settings.uploadSpeedLimitMBps > 0 ? String(settings.uploadSpeedLimitMBps) : ''
+  );
+  const [downloadTargetFolder, setDownloadTargetFolder] = useState<string>(settings.downloadTargetFolder || '');
+  const [desktopNotifications, setDesktopNotifications] = useState<boolean>(settings.desktopNotifications ?? true);
 
   // Indexers (BYOC) draft
   const [providersDraft, setProvidersDraft] = useState<RssProvider[]>([]);
@@ -318,6 +327,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSubsourceApiKey(settings.subsourceApiKey || '');
     setSubdlApiKey(settings.subdlApiKey || '');
     setOpensubtitlesApiKey(settings.opensubtitlesApiKey || '');
+    setLimitDownloadMBps(
+      settings.downloadSpeedLimitMBps && settings.downloadSpeedLimitMBps > 0 ? String(settings.downloadSpeedLimitMBps) : ''
+    );
+    setLimitUploadMBps(
+      settings.uploadSpeedLimitMBps && settings.uploadSpeedLimitMBps > 0 ? String(settings.uploadSpeedLimitMBps) : ''
+    );
+    setDownloadTargetFolder(settings.downloadTargetFolder || '');
+    setDesktopNotifications(settings.desktopNotifications ?? true);
   }, [isOpen, settings, initialTab]);
 
   // Live status check when user edits paths or model
@@ -994,37 +1011,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const parseClampedInt = (raw: string, min: number, max: number, fallback: number): number => {
-    const parsed = Math.round(Number(raw));
-    if (!Number.isFinite(parsed)) return fallback;
-    return Math.min(max, Math.max(min, parsed));
+  const parseNonNegDecimal = (raw: string): number => {
+    const trimmed = raw.trim().replace(',', '.');
+    if (!trimmed) return 0;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return Math.min(10000, Math.round(parsed * 100) / 100);
   };
 
   const commitLimits = async (patch: {
     maxConcurrent?: number;
     seedMinutes?: number;
+    downloadSpeedMBps?: number;
+    uploadSpeedMBps?: number;
   }) => {
     const api = window.electronAPI;
-    if (!api?.setP2pLimits) return;
-    const current =
-      p2pState?.limits ?? { maxConcurrent: 2, seedMinutes: 0 };
+    const current = p2pState?.limits ?? { maxConcurrent: 2, seedMinutes: 0 };
     const limits = {
       maxConcurrent: patch.maxConcurrent ?? current.maxConcurrent,
       seedMinutes: patch.seedMinutes ?? current.seedMinutes,
     };
+    const settingsPatch: Partial<AppSettings> = {};
+    if (patch.maxConcurrent != null) settingsPatch.maxConcurrentDownloads = limits.maxConcurrent;
+    if (patch.seedMinutes != null) settingsPatch.seedMinutesAfterComplete = limits.seedMinutes;
+    if (patch.downloadSpeedMBps != null) settingsPatch.downloadSpeedLimitMBps = patch.downloadSpeedMBps;
+    if (patch.uploadSpeedMBps != null) settingsPatch.uploadSpeedLimitMBps = patch.uploadSpeedMBps;
     try {
-      await api.setP2pLimits(limits);
+      if (api?.setP2pLimits) {
+        await api.setP2pLimits({ ...limits, ...patch });
+      }
       setP2pState((prev) => (prev ? { ...prev, limits } : prev));
+      if (Object.keys(settingsPatch).length > 0) {
+        onSave(settingsPatch);
+      }
     } catch {
-      showGlobalToast('Failed to apply P2P limits', 'error');
+      showGlobalToast('Failed to apply torrent limits', 'error');
     }
   };
 
-  const handleMaxConcurrentBlur = () => {
-    const value = parseClampedInt(limitMaxConcurrent, 1, 6, p2pState?.limits.maxConcurrent ?? 2);
-    setLimitMaxConcurrent(String(value));
-    if (p2pState && value !== p2pState.limits.maxConcurrent) {
-      commitLimits({ maxConcurrent: value });
+  const handleSetMaxConcurrent = (value: number) => {
+    const clamped = Math.min(6, Math.max(1, Math.round(value)));
+    setLimitMaxConcurrent(String(clamped));
+    if (!p2pState || clamped !== p2pState.limits.maxConcurrent) {
+      void commitLimits({ maxConcurrent: clamped });
     }
   };
 
@@ -1032,8 +1061,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setLimitSeedMinutes(value);
     const num = Math.round(Number(value));
     const seedMinutes = Number.isFinite(num) && num >= 0 ? num : 0;
-    if (p2pState && seedMinutes !== p2pState.limits.seedMinutes) {
-      commitLimits({ seedMinutes });
+    if (!p2pState || seedMinutes !== p2pState.limits.seedMinutes) {
+      void commitLimits({ seedMinutes });
+    }
+  };
+
+  const handleApplyDownloadSpeed = (mbps: number) => {
+    const clean = mbps > 0 ? Math.min(10000, Math.round(mbps * 100) / 100) : 0;
+    setLimitDownloadMBps(clean > 0 ? String(clean) : '');
+    void commitLimits({ downloadSpeedMBps: clean });
+  };
+
+  const handleApplyUploadSpeed = (mbps: number) => {
+    const clean = mbps > 0 ? Math.min(10000, Math.round(mbps * 100) / 100) : 0;
+    setLimitUploadMBps(clean > 0 ? String(clean) : '');
+    void commitLimits({ uploadSpeedMBps: clean });
+  };
+
+  const handleDownloadSpeedBlur = () => {
+    const clean = parseNonNegDecimal(limitDownloadMBps);
+    setLimitDownloadMBps(clean > 0 ? String(clean) : '');
+    const current = settings.downloadSpeedLimitMBps && settings.downloadSpeedLimitMBps > 0 ? settings.downloadSpeedLimitMBps : 0;
+    if (clean !== current) {
+      void commitLimits({ downloadSpeedMBps: clean });
+    }
+  };
+
+  const handleUploadSpeedBlur = () => {
+    const clean = parseNonNegDecimal(limitUploadMBps);
+    setLimitUploadMBps(clean > 0 ? String(clean) : '');
+    const current = settings.uploadSpeedLimitMBps && settings.uploadSpeedLimitMBps > 0 ? settings.uploadSpeedLimitMBps : 0;
+    if (clean !== current) {
+      void commitLimits({ uploadSpeedMBps: clean });
+    }
+  };
+
+  const handleBrowseDownloadTargetFolder = async () => {
+    const folder = await window.electronAPI.browseFolder(downloadTargetFolder || libraryFolders[0] || settings.defaultLibraryRoot);
+    if (folder) {
+      setDownloadTargetFolder(folder);
+      onSave({ downloadTargetFolder: folder });
     }
   };
 
@@ -2235,44 +2302,244 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </section>
 
-                {p2pState?.enabled ? (
-                  <>
-                    {/* Speed & Limits */}
-                    <section className="space-y-2.5 pt-4 border-t border-white/[0.08]">
-                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                        <Gauge className="w-3.5 h-3.5 text-zinc-500" />
-                        <span>Limits</span>
-                      </h4>
-                      <div className="grid grid-cols-2 gap-3 rounded-xl bg-white/[0.03] border border-white/[0.08] p-3.5">
-                        <div className="space-y-1">
-                          <label className="text-[11px] font-medium text-zinc-400">Max simultaneous (1–6)</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={6}
-                            value={limitMaxConcurrent}
-                            onChange={(e) => setLimitMaxConcurrent(e.target.value)}
-                            onBlur={handleMaxConcurrentBlur}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                {/* Storage Folder & Windows Notifications */}
+                <section className="space-y-3 pt-4 border-t border-white/[0.08]">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                    <Folder className="w-3.5 h-3.5 text-zinc-500" />
+                    <span>Download Folder &amp; Alerts</span>
+                  </h4>
+                  <div className="space-y-3 rounded-xl bg-white/[0.03] border border-white/[0.08] p-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-semibold text-zinc-300">Default download folder</label>
+                        {downloadTargetFolder && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDownloadTargetFolder('');
+                              onSave({ downloadTargetFolder: '' });
                             }}
-                            className="w-full px-3 py-2 rounded-lg bg-black/30 border border-white/10 text-xs text-zinc-200 focus:outline-none focus:border-rose-400/50"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-[11px] font-medium text-zinc-400">Seed after complete</label>
+                            className="text-[10px] font-medium text-rose-300 hover:text-rose-200 transition-colors"
+                          >
+                            Reset to Auto
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex-1 min-w-[200px]">
                           <GlassSelect
-                            value={String(limitSeedMinutes)}
-                            onChange={(value) => handleSeedMinutesChange(value)}
+                            value={downloadTargetFolder || '__auto__'}
+                            onChange={(value) => {
+                              const nextVal = value === '__auto__' ? '' : value;
+                              setDownloadTargetFolder(nextVal);
+                              onSave({ downloadTargetFolder: nextVal });
+                            }}
                             options={[
-                              { value: '0', label: 'Stop immediately' },
-                              { value: '15', label: '15 minutes' },
-                              { value: '60', label: '1 hour' },
-                              { value: '480', label: '8 hours' },
+                              {
+                                value: '__auto__',
+                                label: libraryFolders[0]
+                                  ? `Auto (${getFolderDisplayName(libraryFolders[0])})`
+                                  : 'Auto (Primary Library Folder)',
+                              },
+                              ...libraryFolders.map((folder) => ({
+                                value: folder,
+                                label: `${getFolderDisplayName(folder)} — ${folder}`,
+                              })),
+                              ...(downloadTargetFolder && !libraryFolders.includes(downloadTargetFolder)
+                                ? [{ value: downloadTargetFolder, label: downloadTargetFolder }]
+                                : []),
                             ]}
-                            ariaLabel="Seed after complete"
+                            ariaLabel="Default download folder"
                             className="w-full px-3 py-2 rounded-lg"
                           />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleBrowseDownloadTargetFolder}
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-zinc-200 border border-white/10 text-xs font-medium shrink-0"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          <span>Browse…</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+                          <Bell className="w-3.5 h-3.5 text-rose-400" />
+                          <span>Windows notifications when minimized</span>
+                        </p>
+                        <p className="text-[11px] text-zinc-500">
+                          Notify on Windows desktop when torrent downloads or AI subtitles finish while the window is minimized or unfocused.
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={desktopNotifications}
+                        onChange={() => {
+                          const next = !desktopNotifications;
+                          setDesktopNotifications(next);
+                          onSave({ desktopNotifications: next });
+                        }}
+                        label="Toggle Windows background notifications"
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                {p2pState?.enabled ? (
+                  <>
+                    {/* Speed & Queue Limits */}
+                    <section className="space-y-2.5 pt-4 border-t border-white/[0.08]">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                          <Gauge className="w-3.5 h-3.5 text-zinc-500" />
+                          <span>Speed &amp; Queue Limits</span>
+                        </h4>
+                        <span className="text-[10px] text-zinc-500">Changes apply immediately</span>
+                      </div>
+                      <div className="space-y-4 rounded-xl bg-white/[0.03] border border-white/[0.08] p-4">
+                        {/* Download Speed Limit */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-semibold text-zinc-300">Download speed limit</label>
+                            <span className="text-[11px] font-mono text-zinc-400">
+                              {parseNonNegDecimal(limitDownloadMBps) > 0
+                                ? `${parseNonNegDecimal(limitDownloadMBps)} MB/s`
+                                : 'Unlimited'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {[0, 2, 5, 10, 25, 50].map((preset) => {
+                              const currentVal = parseNonNegDecimal(limitDownloadMBps);
+                              const active = currentVal === preset;
+                              return (
+                                <button
+                                  key={`dl-${preset}`}
+                                  type="button"
+                                  onClick={() => handleApplyDownloadSpeed(preset)}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                    active
+                                      ? 'bg-rose-500/20 text-rose-100 border-rose-400/40'
+                                      : 'bg-black/25 text-zinc-400 border-white/[0.08] hover:text-zinc-200 hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  {preset === 0 ? 'Unlimited' : `${preset} MB/s`}
+                                </button>
+                              );
+                            })}
+                            <div className="flex items-center gap-1 ml-auto">
+                              <input
+                                type="number"
+                                min={0}
+                                max={10000}
+                                step={0.5}
+                                placeholder="Custom"
+                                value={limitDownloadMBps}
+                                onChange={(e) => setLimitDownloadMBps(e.target.value)}
+                                onBlur={handleDownloadSpeedBlur}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                                }}
+                                aria-label="Custom download speed limit in MB/s"
+                                className="w-20 px-2.5 py-1 rounded-lg bg-black/30 border border-white/10 text-[11px] text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-rose-400/50"
+                              />
+                              <span className="text-[10px] text-zinc-500">MB/s</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Upload Speed Limit */}
+                        <div className="space-y-1.5 pt-3 border-t border-white/[0.06]">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-semibold text-zinc-300">Upload speed limit</label>
+                            <span className="text-[11px] font-mono text-zinc-400">
+                              {parseNonNegDecimal(limitUploadMBps) > 0
+                                ? `${parseNonNegDecimal(limitUploadMBps)} MB/s`
+                                : 'Unlimited'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {[0, 1, 2, 5, 10].map((preset) => {
+                              const currentVal = parseNonNegDecimal(limitUploadMBps);
+                              const active = currentVal === preset;
+                              return (
+                                <button
+                                  key={`ul-${preset}`}
+                                  type="button"
+                                  onClick={() => handleApplyUploadSpeed(preset)}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                    active
+                                      ? 'bg-rose-500/20 text-rose-100 border-rose-400/40'
+                                      : 'bg-black/25 text-zinc-400 border-white/[0.08] hover:text-zinc-200 hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  {preset === 0 ? 'Unlimited' : `${preset} MB/s`}
+                                </button>
+                              );
+                            })}
+                            <div className="flex items-center gap-1 ml-auto">
+                              <input
+                                type="number"
+                                min={0}
+                                max={10000}
+                                step={0.5}
+                                placeholder="Custom"
+                                value={limitUploadMBps}
+                                onChange={(e) => setLimitUploadMBps(e.target.value)}
+                                onBlur={handleUploadSpeedBlur}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                                }}
+                                aria-label="Custom upload speed limit in MB/s"
+                                className="w-20 px-2.5 py-1 rounded-lg bg-black/30 border border-white/10 text-[11px] text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-rose-400/50"
+                              />
+                              <span className="text-[10px] text-zinc-500">MB/s</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Simultaneous Downloads & Seed After Complete */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-3 border-t border-white/[0.06]">
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-semibold text-zinc-300">Simultaneous downloads</label>
+                            <div className="inline-flex w-full rounded-lg bg-black/30 p-0.5 border border-white/[0.08]">
+                              {[1, 2, 3, 4, 5, 6].map((n) => {
+                                const active = Number(limitMaxConcurrent) === n;
+                                return (
+                                  <button
+                                    key={`conc-${n}`}
+                                    type="button"
+                                    onClick={() => handleSetMaxConcurrent(n)}
+                                    className={`flex-1 py-1.5 rounded-md text-xs font-semibold transition-all ${
+                                      active
+                                        ? 'bg-rose-500/20 text-rose-100 border border-rose-400/40 shadow-sm'
+                                        : 'border border-transparent text-zinc-400 hover:text-zinc-200'
+                                    }`}
+                                  >
+                                    {n}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-semibold text-zinc-300">Seed after complete</label>
+                            <GlassSelect
+                              value={String(limitSeedMinutes)}
+                              onChange={(value) => handleSeedMinutesChange(value)}
+                              options={[
+                                { value: '0', label: 'Stop immediately (0 min)' },
+                                { value: '15', label: '15 minutes' },
+                                { value: '30', label: '30 minutes' },
+                                { value: '60', label: '1 hour' },
+                                { value: '120', label: '2 hours' },
+                                { value: '480', label: '8 hours' },
+                              ]}
+                              ariaLabel="Seed after complete"
+                              className="w-full px-3 py-2 rounded-lg"
+                            />
+                          </div>
                         </div>
                       </div>
                     </section>

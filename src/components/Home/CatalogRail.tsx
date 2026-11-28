@@ -12,6 +12,7 @@ interface CatalogRailProps {
   loading?: boolean;
   emptyHint?: string;
   onSelect: (item: RailItem) => void;
+  onWatchTrailer?: (item: RailItem) => void;
   statusFor: (ref: { anilistId?: number | null; title?: string | null; apiEpisodesCount?: number | null }) => LocalBadgeState | null;
   onSeeMore?: () => void;
 }
@@ -35,6 +36,7 @@ const CatalogRailImpl: React.FC<CatalogRailProps> = ({
   loading = false,
   emptyHint,
   onSelect,
+  onWatchTrailer,
   statusFor,
   onSeeMore,
 }) => {
@@ -107,6 +109,7 @@ const CatalogRailImpl: React.FC<CatalogRailProps> = ({
                   apiEpisodesCount: item.episodesCount ?? null,
                 })}
                 onClick={onSelect}
+                onWatchTrailer={onWatchTrailer}
               />
             ) : (
               <div key={item.anilistId} aria-hidden="true" className="anime-card w-[180px] shrink-0 xl:w-[192px]">

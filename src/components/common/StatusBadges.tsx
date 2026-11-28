@@ -64,6 +64,18 @@ export const StatusBadges: React.FC<StatusBadgesProps> = ({ state, size = 'md', 
     )
   }
 
+  if (state.hasDubAudio) {
+    pills.push(
+      <span
+        key="dub"
+        title="Dubbed audio track available locally"
+        className={`${PILL_BASE} ${pillSize} text-emerald-300`}
+      >
+        <span>DUB</span>
+      </span>
+    )
+  }
+
   for (const badge of Array.from(new Set(state.releaseBadges || []))) {
     if (!badge) continue
     pills.push(

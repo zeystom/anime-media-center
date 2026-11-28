@@ -29,6 +29,8 @@ export interface TorrentClientLike {
   ) => unknown
   torrents: unknown[]
   destroy: (cb?: (err?: Error | null) => void) => void
+  throttleDownload?: (bytesPerSec: number) => unknown
+  throttleUpload?: (bytesPerSec: number) => unknown
   on?: (event: string, listener: (...args: unknown[]) => void) => unknown
 }
 
@@ -137,13 +139,22 @@ interface InternalJob {
   /** Speed limit flags (legacy, kept for compatibility) */
   dlLimitedByCap?: boolean
   ulLimitedByCap?: boolean
+  /** Guard against re-exposing/duplicating files when resuming or re-firing done. */
+  filesExposed?: boolean
   /** Chronological event log recorded for diagnostic export */
   eventLogs?: Array<{ time: string; msg: string; level?: 'info' | 'warn' | 'error' }>
 }
 
 const DOWNLOADS_FILE = 'downloads.json'
 
-let deps: { getSettings: () => AppSettings; onState: (state: any) => void; persistDir: string; appVersion?: string; createClient?: () => TorrentClientLike } | null = null
+let deps: {
+  getSettings: () => AppSettings
+  onState: (state: any) => void
+  onJobCompleted?: (job: TorrentJob) => void
+  persistDir: string
+  appVersion?: string
+  createClient?: () => TorrentClientLike
+} | null = null
 let client: TorrentClientLike | null = null
 let enabled = false
 const jobs = new Map<string, InternalJob>()
@@ -473,13 +484,20 @@ interface PersistedDownloadsFile {
   jobs: PersistedDownload[]
 }
 
+function mbpsToBytesLimit(mbps: number | undefined): number {
+  if (typeof mbps === 'number' && Number.isFinite(mbps) && mbps > 0) {
+    return Math.max(1024, Math.round(mbps * 1024 * 1024))
+  }
+  return -1
+}
+
 function writePersistFileNow(): void {
   if (!deps) return
   try {
     fs.mkdirSync(deps.persistDir, { recursive: true })
     const jobsList: PersistedDownload[] = []
     for (const [, job] of jobs) {
-      if (job.magnetUri) {
+      if (job.magnetUri && job.status !== 'completed' && job.status !== 'seeding' && job.completedAt == null) {
         jobsList.push({
           infoHash: job.infoHash,
           magnetUri: job.magnetUri,
@@ -514,7 +532,14 @@ function writePersistFileNow(): void {
   }
 }
 
-export async function initTorrentEngine(incoming: { getSettings: () => AppSettings; onState: (state: any) => void; persistDir: string; appVersion?: string; createClient?: () => TorrentClientLike }): Promise<void> {
+export async function initTorrentEngine(incoming: {
+  getSettings: () => AppSettings
+  onState: (state: any) => void
+  onJobCompleted?: (job: TorrentJob) => void
+  persistDir: string
+  appVersion?: string
+  createClient?: () => TorrentClientLike
+}): Promise<void> {
   if (!incoming || typeof incoming.getSettings !== 'function' || typeof incoming.onState !== 'function') {
     throw new Error('initTorrentEngine: getSettings and onState deps are required')
   }
@@ -541,6 +566,8 @@ export async function engineSetEnabled(wantEnabled: boolean): Promise<{ success:
         const { default: Client } = await import('webtorrent')
         client = new Client({
           maxConns: 100,
+          downloadLimit: mbpsToBytesLimit(s.downloadSpeedLimitMBps),
+          uploadLimit: mbpsToBytesLimit(s.uploadSpeedLimitMBps),
           dht: {
             bootstrap: [
               'router.bittorrent.com:6881',
@@ -556,6 +583,10 @@ export async function engineSetEnabled(wantEnabled: boolean): Promise<{ success:
         }) as unknown as TorrentClientLike
       }
       attachClientHandlers(client)
+      try {
+        client.throttleDownload?.(mbpsToBytesLimit(s.downloadSpeedLimitMBps))
+        client.throttleUpload?.(mbpsToBytesLimit(s.uploadSpeedLimitMBps))
+      } catch {}
     }
     enabled = true
     resumePersistedJobs()
@@ -573,6 +604,40 @@ export async function engineSetEnabled(wantEnabled: boolean): Promise<{ success:
   log('engine disabled')
   emitState()
   return { success: true }
+}
+
+export function engineApplyLimits(): void {
+  if (!deps) return
+  const s = deps.getSettings()
+  const dlRate = mbpsToBytesLimit(s.downloadSpeedLimitMBps)
+  const ulRate = mbpsToBytesLimit(s.uploadSpeedLimitMBps)
+  if (client) {
+    try {
+      client.throttleDownload?.(dlRate)
+      client.throttleUpload?.(ulRate)
+    } catch (err) {
+      warn('failed to update torrent bandwidth throttle:', errMsg(err))
+    }
+  }
+  const seedMinutes = Math.max(0, typeof s.seedMinutesAfterComplete === 'number' ? s.seedMinutesAfterComplete : 0)
+  for (const [, job] of [...jobs]) {
+    if (job.status !== 'seeding') continue
+    if (seedMinutes <= 0) {
+      const torrent = job.torrent
+      job.torrent = null
+      jobs.delete(job.infoHash)
+      if (torrent && !(torrent as any).destroyed) {
+        try { torrent.destroy(undefined, () => cleanupStage(job)) } catch { cleanupStage(job) }
+      } else {
+        cleanupStage(job)
+      }
+    } else {
+      job.seedingDeadline = (job.completedAt || Date.now()) + seedMinutes * 60_000
+    }
+  }
+  writePersistFileNow()
+  runScheduler()
+  emitState()
 }
 
 function getSettings(): AppSettings {
@@ -711,22 +776,28 @@ function toTorrentJob(job: InternalJob): TorrentJob {
   // For selective jobs report progress over the selected files; torrent-level
   // numbers would pin the UI at e.g. 11% once the one episode is complete.
   const selective = job.selectedProgress != null
-  const rawProgress = selective
-    ? (job.selectedProgress as number)
-    : t && typeof t.progress === 'number'
-      ? t.progress
-      : 0
-  const progress = Math.max(0, Math.min(100, rawProgress * 100))
+  const isFinished = job.status === 'completed' || job.status === 'seeding'
+  const rawProgress = isFinished
+    ? 1
+    : selective
+      ? (job.selectedProgress as number)
+      : t && typeof t.progress === 'number'
+        ? t.progress
+        : 0
+  const progress = isFinished ? 100 : Math.max(0, Math.min(100, rawProgress * 100))
   const totalBytes = selective
     ? job.selectedTotalBytes
     : t && typeof t.length === 'number'
       ? t.length
       : 0
-  const downloadedBytes = selective
+  const rawDownloadedBytes = selective
     ? Math.round(rawProgress * job.selectedTotalBytes)
     : t && typeof t.downloaded === 'number'
       ? t.downloaded
       : 0
+  const downloadedBytes = isFinished
+    ? Math.max(rawDownloadedBytes, totalBytes)
+    : rawDownloadedBytes
   return {
     infoHash: job.infoHash,
     name: (t && typeof t.name === 'string' && t.name) || sanitizePathSegment(job.title),
@@ -874,6 +945,8 @@ function startTicker(): void {
           failJob(job, 'The swarm for this release appears dead: no connected peers and no progress even after peer-discovery restarts. Pick a different release (check its seeders in the manual picker).')
           continue
         }
+        emitState()
+      } else if (job.status === 'seeding') {
         emitState()
       }
     }
@@ -1169,13 +1242,6 @@ async function activateJob(job: InternalJob): Promise<void> {
     const opts: Record<string, unknown> = {
       path: job.downloadDir,
       announce: FALLBACK_TRACKERS,
-    }
-    // webtorrent's throttle groups are in BYTES per second.
-    if (typeof s.downloadSpeedLimitMBps === 'number' && s.downloadSpeedLimitMBps > 0) {
-      opts.downloadLimit = Math.floor(s.downloadSpeedLimitMBps * 1024 * 1024) // MB/s -> B/s
-    }
-    if (typeof s.uploadSpeedLimitMBps === 'number' && s.uploadSpeedLimitMBps > 0) {
-      opts.uploadLimit = Math.floor(s.uploadSpeedLimitMBps * 1024 * 1024)
     }
     // Destroy any stale matching torrent before adding. destroy() removes it
     // from the WebTorrent client itself; do not also call async client.remove().
@@ -1479,6 +1545,54 @@ function collectAnimeFiles(folder: string): Array<{ name: string; episodeNumbers
   return result
 }
 
+function scoreEpisodeFileVariant(file: TorrentFileLike): number {
+  const filePath = (file.path || file.name || '').toLowerCase()
+  let score = 0
+  if (/\buncensored\b|uncen/i.test(filePath)) score += 10_000
+  if (/\b(?:repack\d*|proper)\b/i.test(filePath)) score += 2_000
+  const verMatch = /\bv(\d+)\b|\]\s*v(\d+)|\.\s*v(\d+)\./i.exec(filePath)
+  const ver = verMatch ? Number(verMatch[1] || verMatch[2] || verMatch[3] || 1) : 1
+  if (ver > 1) score += ver * 500
+  if (/\b(?:2160p|4k)\b/i.test(filePath)) score += 400
+  else if (/\b1080p\b/i.test(filePath)) score += 300
+  else if (/\b720p\b/i.test(filePath)) score += 200
+  else if (/\b(?:576p|480p)\b/i.test(filePath)) score += 100
+  if (/\b(?:dual[\s._-]*audio|multi[\s._-]*audio)\b/i.test(filePath)) score += 50
+  return score
+}
+
+/**
+ * Deduplicate releases that bundle multiple variants for the same single episode
+ * (e.g. v1 + v2/REPACK or 1080p + 720p copies inside one batch folder), while
+ * preserving multi-episode videos and unnumbered movie files intact.
+ */
+function pickBestEpisodeFileVariants(
+  files: TorrentFileLike[],
+  seasonByFile: Map<TorrentFileLike, number | null>,
+  fallbackSeason: number | null
+): TorrentFileLike[] {
+  const bestByEpisodeKey = new Map<string, { file: TorrentFileLike; score: number; size: number }>()
+  for (const file of files) {
+    const filePath = file.path || file.name
+    const numbers = getFileEpisodeNumbers(filePath)
+    if (numbers.length !== 1) continue
+    const season = seasonByFile.get(file) ?? fallbackSeason ?? 1
+    const key = `${season}:${numbers[0]}`
+    const score = scoreEpisodeFileVariant(file)
+    const size = file.length || 0
+    const prev = bestByEpisodeKey.get(key)
+    if (!prev || score > prev.score || (score === prev.score && size > prev.size)) {
+      bestByEpisodeKey.set(key, { file, score, size })
+    }
+  }
+  const winners = new Set<TorrentFileLike>([...bestByEpisodeKey.values()].map((v) => v.file))
+  return files.filter((file) => {
+    const numbers = getFileEpisodeNumbers(file.path || file.name)
+    if (numbers.length !== 1) return true
+    return winners.has(file)
+  })
+}
+
 function selectFilesForJob(job: InternalJob, torrent: TorrentLike): TorrentFileLike[] {
   if (!torrent.files || torrent.files.length === 0) return []
   // WebTorrent selects everything by default. Deselect before any validation
@@ -1670,6 +1784,7 @@ function selectFilesForJob(job: InternalJob, torrent: TorrentLike): TorrentFileL
       numbers = getFileEpisodeNumbers(file.path || file.name)
       return numbers.length === 0 || !numbers.some((number) => existingEpisodes.has(number))
     })
+    chosen = pickBestEpisodeFileVariants(chosen, seasonByFile, job.requestedSeason ?? releaseSeason)
     if (chosen.length === 0) {
       const overlaps = videoFiles.some((file) => {
         try {
@@ -1732,7 +1847,7 @@ function onTorrentDone(job: InternalJob, torrent: TorrentLike): void {
   if (jobs.get(job.infoHash) !== job || job.torrent !== torrent) return
   // Completion can arrive twice — once per selected file set, once from the
   // torrent-level 'done' event. The first one wins.
-  if (job.status === 'seeding' || job.status === 'completed' || job.status === 'error') return
+  if (job.completedAt != null || job.status === 'seeding' || job.status === 'completed' || job.status === 'error') return
   try {
     exposeSelectedFiles(job)
   } catch (err) {
@@ -1743,9 +1858,13 @@ function onTorrentDone(job: InternalJob, torrent: TorrentLike): void {
   const seedMinutes = Math.max(0, typeof s.seedMinutesAfterComplete === 'number' ? s.seedMinutesAfterComplete : 0)
   console.log('[torrentEngine] torrent done, seedMinutes:', seedMinutes)
   job.completedAt = Date.now()
+  if (job.selectedProgress != null) {
+    job.selectedProgress = 1
+  }
   addJobLog(job, `Download completed. Seeding for ${seedMinutes}m.`)
   if (seedMinutes <= 0) {
     setJobStatus(job, 'completed')
+    try { deps?.onJobCompleted?.(toTorrentJob(job)) } catch {}
     // A selected file emits `done` from inside WebTorrent's `_checkDone()`.
     // Destroying the torrent synchronously from that event re-enters its
     // completion loop; WebTorrent may null `torrent.client` before the loop's
@@ -1766,8 +1885,10 @@ function onTorrentDone(job: InternalJob, torrent: TorrentLike): void {
     })
     return
   }
-  setJobStatus(job, 'seeding')
   job.seedingDeadline = Date.now() + seedMinutes * 60_000
+  setJobStatus(job, 'seeding')
+  writePersistFileNow()
+  try { deps?.onJobCompleted?.(toTorrentJob(job)) } catch {}
 }
 
 export async function engineAddDownload(params: { item: ReleaseSearchResult; title: string; anilistId?: number | null; episode?: number | null; season?: number | null; mediaFormat?: string | null; episodeCount?: number | null; mediaAliases?: string[]; franchiseSeasons?: Array<{ season: number; titles: string[] }>; targetFolder?: string; downloadRoot?: string }): Promise<{ success: boolean; error?: string; infoHash?: string }> {
@@ -1989,6 +2110,7 @@ export async function engineAddDownload(params: { item: ReleaseSearchResult; tit
 }
 
 function exposeSelectedFiles(job: InternalJob): void {
+  if (job.filesExposed) return
   const selected = job.selectedFiles || []
   if (selected.length === 0) throw new Error('No files were selected for saving.')
   fs.mkdirSync(job.animeFolder, { recursive: true })
@@ -2025,18 +2147,57 @@ function exposeSelectedFiles(job: InternalJob): void {
     for (const number of numbers) existingEpisodes.add(number)
     existing.push({ name: baseName.toLowerCase(), episodeNumbers: numbers })
   }
+  job.filesExposed = true
+}
+
+function dirContainsAnyFiles(dir: string): boolean {
+  try {
+    if (!fs.existsSync(dir)) return false
+    const entries = fs.readdirSync(dir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (dirContainsAnyFiles(path.join(dir, entry.name))) return true
+      } else {
+        return true
+      }
+    }
+  } catch {}
+  return false
+}
+
+function pruneEmptyAnimeFolder(folderPath: string): void {
+  try {
+    if (!folderPath || !fs.existsSync(folderPath)) return
+    const resolved = path.resolve(folderPath)
+    const s = deps?.getSettings()
+    const roots = [s?.downloadTargetFolder, s?.defaultLibraryRoot, ...(Array.isArray(s?.libraryFolders) ? s.libraryFolders : [])]
+      .filter((r): r is string => typeof r === 'string' && r.length > 0)
+      .map((r) => path.resolve(r))
+    if (roots.includes(resolved)) return
+    if (fs.readdirSync(folderPath).length === 0) {
+      fs.rmdirSync(folderPath)
+    }
+  } catch {}
 }
 
 function cleanupStage(job: InternalJob): void {
-  try { fs.rmSync(job.downloadDir, { recursive: true, force: true }) } catch (err) { warn('could not clean torrent stage:', errMsg(err)) }
+  try {
+    fs.rmSync(job.downloadDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 })
+  } catch (err) {
+    warn('could not clean torrent stage:', errMsg(err))
+  }
   const parent = path.dirname(job.downloadDir)
-  try { if (fs.existsSync(parent) && fs.readdirSync(parent).length === 0) fs.rmdirSync(parent) } catch {}
+  try {
+    if (path.basename(parent).toLowerCase() === '.anime-center-staging' && fs.existsSync(parent) && fs.readdirSync(parent).length === 0) {
+      fs.rmdirSync(parent)
+    }
+  } catch {}
 }
 
 export function enginePause(infoHash: string): { success: boolean; error?: string } {
   const job = jobs.get(normHash(infoHash))
   if (!job) return { success: false, error: 'Unknown download' }
-  if (job.status === 'paused') return { success: true }
+  if (job.status === 'paused' || job.status === 'completed') return { success: true }
   if (job.torrent) {
     try {
       job.torrent.pause()
@@ -2054,6 +2215,39 @@ export function engineResume(infoHash: string): { success: boolean; error?: stri
   const job = jobs.get(normHash(infoHash))
   if (!job) return { success: false, error: 'Unknown download' }
   if (job.status !== 'paused') return { success: true }
+  if (job.completedAt != null) {
+    const s = getSettings()
+    const seedMinutes = Math.max(0, typeof s.seedMinutesAfterComplete === 'number' ? s.seedMinutesAfterComplete : 0)
+    const expired = seedMinutes <= 0 || (job.seedingDeadline != null && Date.now() >= job.seedingDeadline)
+    if (expired) {
+      const torrent = job.torrent
+      job.torrent = null
+      jobs.delete(job.infoHash)
+      if (torrent && !(torrent as any).destroyed) {
+        try { torrent.destroy(undefined, () => cleanupStage(job)) } catch { cleanupStage(job) }
+      } else {
+        cleanupStage(job)
+      }
+      writePersistFileNow()
+      emitState()
+      runScheduler()
+      return { success: true }
+    }
+    if (job.torrent) {
+      try {
+        job.torrent.resume()
+      } catch (err) {
+        return { success: false, error: errMsg(err) }
+      }
+      if (!job.seedingDeadline) {
+        job.seedingDeadline = Date.now() + seedMinutes * 60_000
+      }
+      setJobStatus(job, 'seeding')
+      addJobLog(job, 'Seeding resumed by user')
+      emitState()
+      return { success: true }
+    }
+  }
   if (job.torrent) {
     try {
       job.torrent.resume()
@@ -2094,6 +2288,9 @@ export async function engineCancel(infoHash: string, removeFiles = false): Promi
   const torrent = job.torrent || job.connectingTorrent
   job.torrent = null
   job.connectingTorrent = null
+  const wasCompleted = job.completedAt != null
+  // Never destroyStore if already completed (exposed files may stay, staging will be cleaned).
+  const shouldDestroyStore = removeFiles && !wasCompleted
   if (torrent && !(torrent as any).destroyed) {
     await new Promise<void>((resolve) => {
       let settled = false
@@ -2104,7 +2301,7 @@ export async function engineCancel(infoHash: string, removeFiles = false): Promi
       }
       setTimeout(finish, 3000)
       try {
-        torrent.destroy(removeFiles ? { destroyStore: true } : undefined, () => finish())
+        torrent.destroy(shouldDestroyStore ? { destroyStore: true } : undefined, () => finish())
       } catch {
         finish()
       }
@@ -2112,13 +2309,21 @@ export async function engineCancel(infoHash: string, removeFiles = false): Promi
   }
   // destroy() removes a WebTorrent torrent from its client synchronously;
   // clean up any duplicate stale entries without calling async client.remove.
-  destroyClientTorrents(client, key, removeFiles ? { destroyStore: true } : undefined)
+  destroyClientTorrents(client, key, shouldDestroyStore ? { destroyStore: true } : undefined)
   if (removeFiles) {
     cleanupStage(job)
+    pruneEmptyAnimeFolder(job.animeFolder)
     const cachedTorrent = getCachedTorrentPath(key)
     if (cachedTorrent && fs.existsSync(cachedTorrent)) {
       try { fs.unlinkSync(cachedTorrent) } catch {}
     }
+  } else if (wasCompleted) {
+    // Stopping seeding leaves exposed episode files intact in animeFolder, but MUST remove the staging copy.
+    cleanupStage(job)
+  } else if (!dirContainsAnyFiles(job.downloadDir)) {
+    // Clean empty leftover staging & empty anime directory when nothing was downloaded yet.
+    cleanupStage(job)
+    pruneEmptyAnimeFolder(job.animeFolder)
   }
   writePersistFileNow()
   emitState()

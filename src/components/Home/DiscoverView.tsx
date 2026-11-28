@@ -21,12 +21,14 @@ import { AnimeCard } from '../common/AnimeCard'
 import { GlassSelect } from '../common/GlassSelect'
 import { normalizeAgeRating } from '../../utils/ageRating'
 import { useAgeRatings } from '../../hooks/useAgeRatings'
+import type { TrailerModalTarget } from '../common/TrailerModal'
 
 interface DiscoverViewProps {
   history: Record<string, PlaybackProgress>
   userEntries: Record<number, UserLibraryEntry>
   folders: Parameters<typeof useLocalStatus>[0]
   onSelectItem: (item: RailItem) => void
+  onWatchTrailer?: (target: TrailerModalTarget) => void
   initialMode?: Exclude<DiscoverMode, 'search'> | null
   onClearInitialMode?: () => void
   initialGenre?: string | null
@@ -166,6 +168,7 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
   userEntries,
   folders,
   onSelectItem,
+  onWatchTrailer,
   initialMode,
   onClearInitialMode,
   initialGenre,
@@ -764,6 +767,17 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
                 badgeState={statusResolver.statusFor({ anilistId: item.anilistId, title: item.title, apiEpisodesCount: item.episodesCount ?? null })}
                 titleLanguage={settings?.animeTitleLanguage}
                 onClick={onSelectItem}
+                onWatchTrailer={
+                  onWatchTrailer
+                    ? (cardItem) =>
+                        onWatchTrailer({
+                          title: cardItem.title,
+                          anilistId: cardItem.anilistId,
+                          idMal: cardItem.idMal,
+                          trailer: cardItem.trailer ?? null,
+                        })
+                    : undefined
+                }
               />
             ))}
           </div>

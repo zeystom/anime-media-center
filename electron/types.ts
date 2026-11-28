@@ -122,6 +122,7 @@ export interface AnimeFolder {
   synopsis?: string | null;
   genres?: string[];
   averageScore?: number | null;
+  hasDubAudio?: boolean;
 }
 
 export interface PlaybackProgress {
@@ -201,6 +202,8 @@ export interface AppSettings {
   // ---- Updater settings ----
   checkForUpdatesOnStartup?: boolean; // default true
   autoUpdate?: boolean;               // default true
+  /** Show Windows toast notifications on download/subtitle completion while minimized or unfocused. */
+  desktopNotifications?: boolean;     // default true
 
   // ---- P2P / BitTorrent (BYOC — user provides their own indexers) ----
   enableP2P?: boolean;              // default false — the torrent engine never starts until the user opts in
@@ -334,6 +337,23 @@ export interface P2pState {
     maxConcurrent: number;
     seedMinutes: number;
   };
+}
+
+export interface DubAvailabilityResult {
+  hasDub: boolean | null;
+  targetLanguage: string;
+  targetLanguageLabel: string;
+  source: 'releases' | 'catalog' | 'local' | 'none';
+  matchingReleasesCount: number;
+  totalReleasesCount: number;
+  dubLanguages: string[];
+}
+
+export interface OsNotificationClickPayload {
+  kind: 'torrent-complete' | 'whisper-complete';
+  title: string;
+  folderPath?: string | null;
+  anilistId?: number | null;
 }
 
 export interface WhisperLiveCue {

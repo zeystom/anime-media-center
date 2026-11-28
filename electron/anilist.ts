@@ -34,6 +34,7 @@ export interface AniListMedia {
   synonyms: string[] | null;
   coverImage: { extraLarge: string | null; large: string | null } | null;
   bannerImage: string | null;
+  trailer?: { id: string | null; site: string | null; thumbnail: string | null } | null;
   description: string | null;
   genres: string[] | null;
   tags: AniListTag[] | null;
@@ -50,6 +51,12 @@ export interface AniListMedia {
   startDate: AniListDate | null;
   nextAiringEpisode: AniListNextAiringEpisode | null;
   studios: { nodes: { name: string }[] } | null;
+  characters?: {
+    edges?: Array<{
+      role?: string | null;
+      voiceActors?: Array<{ languageV2?: string | null } | null> | null;
+    } | null> | null;
+  } | null;
   relations?: { edges: { relationType: string; node: AniListMedia | null }[] } | null;
 }
 
@@ -115,6 +122,11 @@ const MEDIA_FIELDS_FRAGMENT = `
       large
     }
     bannerImage
+    trailer {
+      id
+      site
+      thumbnail
+    }
     description
     genres
     tags {
@@ -257,6 +269,14 @@ const DETAILS_QUERY = `
   query ($id: Int) {
     Media(id: $id, type: ANIME) {
       ...MediaFields
+      characters(sort: [ROLE, RELEVANCE, ID], perPage: 12) {
+        edges {
+          role
+          voiceActors {
+            languageV2
+          }
+        }
+      }
     }
   }
   ${MEDIA_FIELDS_FRAGMENT}

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import os from 'os';
-import { app, BrowserWindow, Notification } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import { WhisperLogMessage, WhisperQueueItem, WhisperStatus, WhisperOptions, WhisperLiveCue, OpEdSkipRange, SingingSuppressionMode, VideoChapter } from './types';
 import { storage } from './storage';
 import { probeMkv, invalidateProbeCache } from './ffmpeg';
@@ -356,6 +356,20 @@ export function cleanSubtitleSrt(
   }
 }
 
+export interface WhisperManagerHooks {
+  onStateChange?: (state: {
+    isRunning: boolean;
+    currentProgress: number;
+    queue: Array<{ status: string }>;
+  }) => void;
+  onBatchDone?: (info: {
+    completedCount: number;
+    failedCount: number;
+    folderPath: string;
+    folderName: string;
+  }) => void;
+}
+
 export class WhisperManager {
   private activeProcess: ChildProcess | null = null;
   private queue: WhisperQueueItem[] = [];
@@ -370,6 +384,21 @@ export class WhisperManager {
   private runPromise: Promise<void> | null = null;
   private activeOptions: WhisperOptions = {};
   private activeSkipRanges: OpEdSkipRange[] = [];
+  private hooks: WhisperManagerHooks = {};
+
+  setHooks(hooks: WhisperManagerHooks): void {
+    this.hooks = hooks || {};
+  }
+
+  private emitStateHook(): void {
+    try {
+      this.hooks.onStateChange?.({
+        isRunning: this.isRunning,
+        currentProgress: this.currentItem ? this.currentItem.progress : 0,
+        queue: this.queue.map((item) => ({ status: item.status })),
+      });
+    } catch {}
+  }
 
   private formatTimeCompact(sec: number): string {
     const s = Math.max(0, Math.round(sec));
@@ -715,19 +744,19 @@ export class WhisperManager {
           this.currentItem = null;
           this.activeProcess = null;
         }
+        this.emitStateHook();
 
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('whisper-done', { completedCount, failedCount });
         }
         if (completedCount > 0) {
           try {
-            if (Notification.isSupported()) {
-              new Notification({
-                title: 'Kaiko - Subtitles Ready',
-                body: `Generated AI subtitles for ${completedCount} episode${completedCount === 1 ? '' : 's'}.`,
-                silent: true,
-              }).show();
-            }
+            this.hooks.onBatchDone?.({
+              completedCount,
+              failedCount,
+              folderPath,
+              folderName: this.activeOptions.animeTitle || path.basename(folderPath) || 'Anime',
+            });
           } catch {}
         }
         this.sendLog(
@@ -750,6 +779,7 @@ export class WhisperManager {
 
   cancel(): void {
     this.cancelled = true;
+    this.isRunning = false;
     const proc = this.activeProcess;
     if (proc && proc.pid) {
       if (process.platform === 'win32') {
@@ -766,6 +796,7 @@ export class WhisperManager {
       this.currentItem.status = 'cancelled';
       this.currentItem.error = 'Cancelled by user';
     }
+    this.emitStateHook();
   }
 
   private async extractAudioTrack(
@@ -1181,6 +1212,7 @@ export class WhisperManager {
   }
 
   private broadcastProgress(mainWindow: BrowserWindow) {
+    this.emitStateHook();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('whisper-progress', {
         currentFile: this.currentItem ? this.currentItem.fileName : '',

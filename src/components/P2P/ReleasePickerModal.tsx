@@ -246,6 +246,7 @@ export const ReleasePickerModal: React.FC<ReleasePickerModalProps> = ({
   const [typeFilter, setTypeFilter] = useState<ReleaseTypeFilter>('all')
   const [audioFilter, setAudioFilter] = useState<ReleaseLanguageFilter>('all')
   const [subtitleFilter, setSubtitleFilter] = useState<ReleaseLanguageFilter>('all')
+  const [dubOnly, setDubOnly] = useState(false)
 
   const searchGenRef = useRef(0)
 
@@ -306,6 +307,7 @@ export const ReleasePickerModal: React.FC<ReleasePickerModalProps> = ({
           setTypeFilter('all')
           setAudioFilter('all')
           setSubtitleFilter('all')
+          setDubOnly(false)
           setLoading(false)
         })
         .catch((err) => {
@@ -332,6 +334,7 @@ export const ReleasePickerModal: React.FC<ReleasePickerModalProps> = ({
       setTypeFilter('all')
       setAudioFilter('all')
       setSubtitleFilter('all')
+      setDubOnly(false)
     }
   }, [open])
 
@@ -407,10 +410,32 @@ export const ReleasePickerModal: React.FC<ReleasePickerModalProps> = ({
     return (b.result.seeders ?? -1) - (a.result.seeders ?? -1)
   }), [classified, episode, effectiveSeason, preferredAudioLanguages, preferredSubtitleLanguages])
 
+  const targetDubLanguage = useMemo(() => {
+    const nonOriginal = preferredAudioLanguages.find((l) => !['ja', 'jpn', 'jp'].includes(l.toLowerCase()))
+    return (nonOriginal || 'en').toLowerCase()
+  }, [preferredAudioLanguages])
+
+  const releaseMatchesTargetDub = useCallback(
+    (item: ClassifiedRelease) => {
+      if (item.classification.audioLanguageCodes.includes(targetDubLanguage as TorrentLanguageCode)) return true
+      if (targetDubLanguage === 'en' && (item.classification.isDualAudio || item.classification.languageGroup.startsWith('eng-dub'))) {
+        return true
+      }
+      return false
+    },
+    [targetDubLanguage],
+  )
+
+  const dubReleasesCount = useMemo(
+    () => classified.filter(releaseMatchesTargetDub).length,
+    [classified, releaseMatchesTargetDub],
+  )
+
   // Local search and controls compose; unclassified items naturally stay last.
   const normalizedFilter = filter.trim().toLowerCase()
   const filterMatched = useMemo(() => {
     return languageSorted.filter((item) => {
+      if (dubOnly && !releaseMatchesTargetDub(item)) return false
       if (normalizedFilter && !(item.result.title || '').toLowerCase().includes(normalizedFilter)
         && !(item.result.description || '').toLowerCase().includes(normalizedFilter)) return false
       if (audioFilter === 'unknown' && item.classification.audioLanguageCodes.length > 0) return false
@@ -422,7 +447,7 @@ export const ReleasePickerModal: React.FC<ReleasePickerModalProps> = ({
       if (typeFilter !== 'all' && item.classification.kind !== typeFilter) return false
       return true
     })
-  }, [languageSorted, normalizedFilter, audioFilter, subtitleFilter, typeFilter])
+  }, [languageSorted, dubOnly, releaseMatchesTargetDub, normalizedFilter, audioFilter, subtitleFilter, typeFilter])
 
   const tabCounts = useMemo(
     () => ({
@@ -551,7 +576,7 @@ export const ReleasePickerModal: React.FC<ReleasePickerModalProps> = ({
 
         {/* Tabs: All / Batches / Episodes — counts reflect the active filter */}
         {!loading && results.length > 0 && (
-          <div className="flex items-center gap-1.5 px-5 pt-2">
+          <div className="flex flex-wrap items-center gap-1.5 px-5 pt-2">
             {RELEASE_TABS.map((t) => (
               <button
                 key={t.id}
@@ -566,6 +591,27 @@ export const ReleasePickerModal: React.FC<ReleasePickerModalProps> = ({
                 {t.label} ({tabCounts[t.id]})
               </button>
             ))}
+
+            <div className="ml-auto flex items-center gap-1.5">
+              {dubReleasesCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setDubOnly((prev) => !prev)}
+                  title="Filter to dubbed / dual-audio releases"
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                    dubOnly
+                      ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-100'
+                      : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                  }`}
+                >
+                  {dubOnly ? `Showing Dub Only (${dubReleasesCount})` : `Dub Available (${dubReleasesCount})`}
+                </button>
+              ) : (
+                <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200/90">
+                  No Dub Found · Sub Only
+                </span>
+              )}
+            </div>
           </div>
         )}
 

@@ -7,6 +7,7 @@ import { UpNextWidget, UpNextData } from './UpNextWidget';
 import { CatalogRail } from './CatalogRail';
 import { HomeSchedulePreview } from './HomeSchedulePreview';
 import { RecentEpisodesRail } from './RecentEpisodesRail';
+import type { TrailerModalTarget } from '../common/TrailerModal';
 
 export interface DiscoverNavigationTarget {
   mode?: Exclude<DiscoverMode, 'search'>;
@@ -24,6 +25,7 @@ interface HomeViewProps {
   onSelectLocalFolder: (folder: AnimeFolder) => void;
   onOpenSchedule: () => void;
   onOpenDiscover: (target?: DiscoverNavigationTarget) => void;
+  onWatchTrailer?: (target: TrailerModalTarget) => void;
 }
 
 const HomeViewImpl: React.FC<HomeViewProps> = ({
@@ -37,6 +39,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   onSelectLocalFolder,
   onOpenSchedule,
   onOpenDiscover,
+  onWatchTrailer,
 }) => {
   const season = useCatalogSection('season');
   const trending = useCatalogSection('trending');
@@ -108,6 +111,18 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
     [genrePicks.rails, onOpenDiscover],
   );
 
+  const handleRailWatchTrailer = useCallback(
+    (item: RailItem) => {
+      onWatchTrailer?.({
+        title: item.title,
+        anilistId: item.anilistId,
+        idMal: item.idMal,
+        trailer: item.trailer ?? null,
+      });
+    },
+    [onWatchTrailer],
+  );
+
   return (
     <div className="w-full">
       {upNext && (
@@ -115,6 +130,15 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           data={upNext}
           onPlay={onPlayEpisode}
           onOpenDetails={handleOpenUpNextDetails}
+          onWatchTrailer={
+            onWatchTrailer
+              ? () =>
+                  onWatchTrailer({
+                    title: upNext.seasonName,
+                    anilistId: upNext.anilistId ?? null,
+                  })
+              : undefined
+          }
         />
       )}
 
@@ -133,6 +157,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           loading={season.loading}
           emptyHint="Nothing popular this season yet"
           onSelect={onSelectCatalogItem}
+          onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
           statusFor={statusFor}
           onSeeMore={handleSeeSeason}
         />
@@ -143,6 +168,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           loading={trending.loading}
           emptyHint="Nothing trending right now"
           onSelect={onSelectCatalogItem}
+          onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
           statusFor={statusFor}
           onSeeMore={handleSeeTrending}
         />
@@ -155,6 +181,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
             loading={genrePicks.loading}
             emptyHint={`No ${rail.genre.toLowerCase()} anime to show`}
             onSelect={onSelectCatalogItem}
+            onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
             statusFor={statusFor}
             onSeeMore={genreSeeMoreCallbacks.get(rail.genre)}
           />
@@ -166,6 +193,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           loading={allTime.loading}
           emptyHint="Nothing to show yet"
           onSelect={onSelectCatalogItem}
+          onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
           statusFor={statusFor}
           onSeeMore={handleSeeAllTime}
         />

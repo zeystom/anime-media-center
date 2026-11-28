@@ -29,6 +29,7 @@ interface MovieHeroCardProps {
   onPlay: (episode: Episode) => void;
   onOpenWhisper: (folder: AnimeFolder) => void;
   onOpenInExplorer: (folderPath: string) => void;
+  onWatchTrailer?: () => void;
 }
 
 export const MovieHeroCard: React.FC<MovieHeroCardProps> = ({
@@ -39,6 +40,7 @@ export const MovieHeroCard: React.FC<MovieHeroCardProps> = ({
   onPlay,
   onOpenWhisper,
   onOpenInExplorer,
+  onWatchTrailer,
 }) => {
   const [imgError, setImgError] = useState(false);
 
@@ -372,6 +374,18 @@ export const MovieHeroCard: React.FC<MovieHeroCardProps> = ({
                 {episode.hasWhisperSrt ? 'Regenerate Whisper' : 'Whisper Subtitles'}
               </span>
             </button>
+
+            {onWatchTrailer && (
+              <button
+                type="button"
+                onClick={onWatchTrailer}
+                className="btn-glass flex items-center space-x-2 px-4 py-3 rounded-xl text-xs font-bold text-zinc-200 hover:scale-[1.02] active:scale-[0.98] transition-all select-none"
+                title="Watch official anime trailer"
+              >
+                <Film className="w-4 h-4 text-rose-300" />
+                <span>Watch Trailer</span>
+              </button>
+            )}
 
             {/* Open Folder in Explorer Button */}
             <button

@@ -15,6 +15,8 @@ import { useActiveHeroBannerUrl } from './utils/heroBanner';
 import { markScrollActivity } from './utils/scrollState';
 import { resolveNotificationActionMeta, type AppNotification, type FavouriteAnime, type FollowedAnime, type LibraryCollectionFilter, type SettingsTabId } from './types/notifications';
 import { UpdatePromptModal } from './components/UpdatePromptModal';
+import { TrailerModal, type TrailerModalTarget } from './components/common/TrailerModal';
+import { CardActionsProvider, type SaveWatchlistPayload } from './contexts/CardActionsContext';
 import {
   buildCatalogSearchAliases,
   findAllLocalFolders,
@@ -388,6 +390,10 @@ export const App: React.FC = () => {
   // Season-completion suggestion: offers to free downloaded files when a
   // season finishes playing. Dismissed folders stay muted for the session.
   const [completionPrompt, setCompletionPrompt] = useState<CompletionPromptState | null>(null);
+  const [trailerTarget, setTrailerTarget] = useState<TrailerModalTarget | null>(null);
+  const handleWatchTrailer = useCallback((target: TrailerModalTarget) => {
+    setTrailerTarget(target);
+  }, []);
   const dismissedFoldersRef = useRef<Set<string>>(new Set());
 
   const isScanningRef = useRef(false);
@@ -399,8 +405,10 @@ export const App: React.FC = () => {
   const prevJobStatusRef = useRef<Record<string, string>>({});
   const p2pSeededRef = useRef(false);
   const prevProgressRef = useRef<Record<string, number>>({});
+  const completedNotifiedHashesRef = useRef<Set<string>>(new Set());
   const visibleFoldersActionRef = useRef<AnimeFolder[]>([]);
   visibleFoldersActionRef.current = visibleFolders;
+  const handleRefreshLibraryRef = useRef<() => Promise<void>>(async () => {});
 
   const markNotificationRead = useCallback((id: string) => {
     setNotifications((previous) => previous.map((item) => item.id === id ? { ...item, read: true } : item));
@@ -828,6 +836,83 @@ export const App: React.FC = () => {
     } catch {}
   }, []);
 
+  const userEntriesRef = useRef(userEntries);
+  userEntriesRef.current = userEntries;
+
+  const toggleSaveWatchlist = useCallback(async (item: SaveWatchlistPayload) => {
+    const existing = userEntriesRef.current[item.anilistId];
+    if (existing) {
+      if (existing.status === 'planning') {
+        handleUserEntryRemove(item.anilistId);
+        try {
+          await window.electronAPI?.removeUserLibraryEntry?.(item.anilistId);
+        } catch (err) {
+          console.error('removeUserLibraryEntry failed:', err);
+        }
+        showGlobalToast(
+          `${item.title} was removed from Plan to Watch.`,
+          'info',
+          3600,
+          {
+            title: 'Removed from Plan to Watch',
+            posterUrl: item.posterUrl ?? null,
+          },
+        );
+      } else {
+        const readableStatus = existing.status.charAt(0).toUpperCase() + existing.status.slice(1);
+        showGlobalToast(
+          `${item.title} is already in your library (${readableStatus}). Open the title to change status.`,
+          'info',
+          4000,
+          {
+            title: `In Library · ${readableStatus}`,
+            posterUrl: item.posterUrl ?? null,
+            actionLabel: 'View Library',
+            onAction: () => handleOpenLibraryFilter(existing.status),
+          },
+        );
+      }
+      return;
+    }
+
+    const optimisticEntry: UserLibraryEntry = {
+      anilistId: item.anilistId,
+      idMal: typeof item.idMal === 'number' ? item.idMal : null,
+      titleSnapshot: item.title,
+      status: 'planning',
+      score: null,
+      progress: 0,
+      updatedAt: Date.now(),
+      posterUrl: item.posterUrl ?? undefined,
+      totalEpisodes: item.episodesCount ?? undefined,
+    };
+    handleUserEntryChange(optimisticEntry);
+    try {
+      const saved = await window.electronAPI?.setUserLibraryStatus?.(
+        item.anilistId,
+        typeof item.idMal === 'number' ? item.idMal : null,
+        item.title,
+        'planning',
+        item.posterUrl ?? null,
+        item.episodesCount ?? null,
+      );
+      if (saved) handleUserEntryChange(saved);
+    } catch (err) {
+      console.error('setUserLibraryStatus failed:', err);
+    }
+    showGlobalToast(
+      `${item.title} was saved to Plan to Watch in your Library.`,
+      'success',
+      4200,
+      {
+        title: 'Saved to Library · Plan to Watch',
+        posterUrl: item.posterUrl ?? null,
+        actionLabel: 'View Plan to Watch',
+        onAction: () => handleOpenLibraryFilter('planning'),
+      },
+    );
+  }, [handleUserEntryChange, handleUserEntryRemove, handleOpenLibraryFilter]);
+
   // Applies a P2P state snapshot and toasts on job status transitions to
   // completed / error. The first snapshot only seeds the ref (no toasts for
   // jobs that were already finished before the app started).
@@ -845,7 +930,58 @@ export const App: React.FC = () => {
       const poster = matchedFolder?.posterUrl ?? followedMatch?.posterUrl ?? null;
       const suffix = job.episode != null ? ` · Episode ${job.episode}` : '';
 
-      if (!p2pSeededRef.current) continue;
+      if (!p2pSeededRef.current) {
+        if (job.status === 'completed' || job.status === 'seeding') {
+          completedNotifiedHashesRef.current.add(job.infoHash);
+        }
+        continue;
+      }
+
+      if (job.status === 'queued' || job.status === 'connecting' || job.status === 'downloading') {
+        completedNotifiedHashesRef.current.delete(job.infoHash);
+      }
+
+      // Completion triggers for both immediate stop ('completed') and post-download seeding ('seeding').
+      if ((job.status === 'completed' || job.status === 'seeding') && !completedNotifiedHashesRef.current.has(job.infoHash)) {
+        completedNotifiedHashesRef.current.add(job.infoHash);
+        const completedId = `dl:${job.infoHash}`;
+        const resolvedFolderPath = matchedFolder?.folderPath ?? job.targetFolder ?? null;
+        const canOpenAnime = Boolean(job.anilistId || resolvedFolderPath);
+        const completedNotif: Omit<AppNotification, 'createdAt' | 'read'> = {
+          kind: 'download',
+          tone: 'green',
+          id: completedId,
+          infoHash: job.infoHash,
+          state: 'completed',
+          progress: 100,
+          title: 'Download complete',
+          animeTitle: job.title,
+          message: `${job.title}${suffix} is ready in your library.`,
+          anilistId: job.anilistId ?? undefined,
+          folderPath: resolvedFolderPath,
+          posterUrl: poster,
+          episode: job.episode ?? undefined,
+          actionType: canOpenAnime ? 'open-anime' : 'open-downloads',
+          actionLabel: canOpenAnime ? 'Open Anime' : 'Downloads',
+        };
+        upsertDownloadNotification(completedNotif);
+        showGlobalToast(completedNotif.message, 'success', 5500, {
+          title: 'Download complete',
+          posterUrl: poster,
+          kind: 'download',
+          notificationId: completedId,
+          actionLabel: completedNotif.actionLabel,
+          onMarkRead: () => markNotificationRead(completedId),
+          onAction: () =>
+            handleNotificationAction({
+              ...completedNotif,
+              createdAt: Date.now(),
+              read: false,
+            }),
+        });
+        void handleRefreshLibraryRef.current();
+        continue;
+      }
 
       // New job: announce the start with a live progress notification.
       if (before === undefined && (job.status === 'downloading' || job.status === 'connecting' || job.status === 'queued')) {
@@ -862,7 +998,7 @@ export const App: React.FC = () => {
           animeTitle: job.title,
           message: startedMessage,
           anilistId: job.anilistId ?? undefined,
-          folderPath: matchedFolder?.folderPath ?? null,
+          folderPath: matchedFolder?.folderPath ?? job.targetFolder ?? null,
           posterUrl: poster,
           episode: job.episode ?? undefined,
           actionType: 'open-downloads',
@@ -886,42 +1022,7 @@ export const App: React.FC = () => {
       }
 
       if (before && before !== job.status) {
-        if (job.status === 'completed') {
-          const completedId = `dl:${job.infoHash}`;
-          const canOpenAnime = Boolean(job.anilistId || matchedFolder?.folderPath);
-          const completedNotif: Omit<AppNotification, 'createdAt' | 'read'> = {
-            kind: 'download',
-            tone: 'green',
-            id: completedId,
-            infoHash: job.infoHash,
-            state: 'completed',
-            progress: 100,
-            title: 'Download complete',
-            animeTitle: job.title,
-            message: `${job.title}${suffix} is ready in your library.`,
-            anilistId: job.anilistId ?? undefined,
-            folderPath: matchedFolder?.folderPath ?? null,
-            posterUrl: poster,
-            episode: job.episode ?? undefined,
-            actionType: canOpenAnime ? 'open-anime' : 'open-downloads',
-            actionLabel: canOpenAnime ? 'Open Anime' : 'Downloads',
-          };
-          upsertDownloadNotification(completedNotif);
-          showGlobalToast(completedNotif.message, 'success', 5500, {
-            title: 'Download complete',
-            posterUrl: poster,
-            kind: 'download',
-            notificationId: completedId,
-            actionLabel: completedNotif.actionLabel,
-            onMarkRead: () => markNotificationRead(completedId),
-            onAction: () =>
-              handleNotificationAction({
-                ...completedNotif,
-                createdAt: Date.now(),
-                read: false,
-              }),
-          });
-        } else if (job.status === 'error') {
+        if (job.status === 'error') {
           const errorId = `dl:${job.infoHash}`;
           const errMessage = job.error ? `${job.title}${suffix} — ${job.error}` : `${job.title}${suffix} failed.`;
           upsertDownloadNotification({
@@ -934,7 +1035,7 @@ export const App: React.FC = () => {
             animeTitle: job.title,
             message: errMessage,
             anilistId: job.anilistId ?? undefined,
-            folderPath: matchedFolder?.folderPath ?? null,
+            folderPath: matchedFolder?.folderPath ?? job.targetFolder ?? null,
             posterUrl: poster,
             episode: job.episode ?? undefined,
             actionType: 'open-downloads',
@@ -1014,6 +1115,28 @@ export const App: React.FC = () => {
       unsubscribe();
     };
   }, [handleP2pState]);
+
+  // Clicking a Windows desktop toast notification focuses Kaiko and opens the
+  // completed anime page (or Downloads/Whisper view if folder isn't matched).
+  useEffect(() => {
+    const unsub = window.electronAPI?.onOsNotificationClicked?.(async (payload) => {
+      await handleRefreshLibraryRef.current().catch(() => {});
+      const hasAnimeTarget = Boolean(payload.folderPath || payload.anilistId);
+      handleNotificationAction({
+        id: `os-click-${Date.now()}`,
+        kind: payload.kind === 'whisper-complete' ? 'whisper' : 'download',
+        title: payload.title,
+        animeTitle: payload.title,
+        message: payload.title,
+        createdAt: Date.now(),
+        read: true,
+        folderPath: payload.folderPath ?? null,
+        anilistId: payload.anilistId ?? undefined,
+        actionType: hasAnimeTarget ? 'open-anime' : payload.kind === 'whisper-complete' ? 'open-whisper' : 'open-downloads',
+      });
+    });
+    return () => unsub?.();
+  }, [handleNotificationAction]);
 
   // Watch AniList airing entries for library titles and titles explicitly
   // followed by the user. Persist upcoming entries so episodes airing while
@@ -1342,6 +1465,8 @@ export const App: React.FC = () => {
       setLoading(false);
     }
   }, []);
+
+  handleRefreshLibraryRef.current = handleRefreshLibrary;
 
   // Once the torrent engine has moved completed files out of staging, refresh
   // the library automatically so the title appears without an extra click.
@@ -2419,6 +2544,15 @@ export const App: React.FC = () => {
 
   return (
     <ToastProvider>
+      <CardActionsProvider
+        followedAnime={followedAnime}
+        favouriteAnime={favouriteAnime}
+        userEntries={userEntries}
+        onToggleFollow={toggleFollowAnime}
+        onToggleFavourite={toggleFavouriteAnime}
+        onToggleSave={toggleSaveWatchlist}
+        onWatchTrailer={handleWatchTrailer}
+      >
       <div className="animate-app-enter relative flex h-screen w-screen flex-col overflow-hidden bg-[#07060A] font-sans text-zinc-100">
       {/* Top Navbar - Only rendered in Menu/Library/Whisper views */}
       {!activePlayerEpisode && (
@@ -2454,7 +2588,8 @@ export const App: React.FC = () => {
         {/* Home Tab View — full-bleed hero starts beneath the translucent navbar
             when UpNext is mounted; otherwise pt-[72px] keeps rails clear of it. */}
         {(visitedTabs.has('home') || currentTab === 'home') && <div
-          className={`h-full overflow-y-auto scroll-composited ${mostRecentWatched ? '' : 'pt-[72px]'} ${currentTab === 'home' ? 'block' : 'hidden'}`}
+          data-hover-portal-root="true"
+          className={`relative h-full overflow-y-auto scroll-composited ${mostRecentWatched ? '' : 'pt-[72px]'} ${currentTab === 'home' ? 'block' : 'hidden'}`}
           onScroll={(event) => {
             const container = event.currentTarget;
             const scrollTop = container.scrollTop;
@@ -2510,11 +2645,12 @@ export const App: React.FC = () => {
             onSelectLocalFolder={handleSelectLocalFolder}
             onOpenSchedule={handleOpenSchedule}
             onOpenDiscover={handleOpenDiscover}
+            onWatchTrailer={handleWatchTrailer}
           />
         </div>}
 
         {/* Discover tab: genre-based catalog page with full-library search kept in the navbar. */}
-        {(visitedTabs.has('discover') || currentTab === 'discover') && <div className={`h-full overflow-y-auto scroll-composited tab-scroll-symmetric pt-[72px] ${currentTab === 'discover' ? 'block' : 'hidden'}`} onScroll={markScrolling}>
+        {(visitedTabs.has('discover') || currentTab === 'discover') && <div data-hover-portal-root="true" className={`relative h-full overflow-y-auto scroll-composited tab-scroll-symmetric pt-[72px] ${currentTab === 'discover' ? 'block' : 'hidden'}`} onScroll={markScrolling}>
           <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-zinc-500">Loading Discover…</div>}>
             <DiscoverView
               folders={visibleFolders}
@@ -2526,12 +2662,13 @@ export const App: React.FC = () => {
               initialGenre={discoverInitialGenre}
               onClearInitialGenre={handleClearDiscoverGenre}
               onSelectItem={handleSelectCatalogItem}
+              onWatchTrailer={handleWatchTrailer}
             />
           </Suspense>
         </div>}
 
         {/* Library Tab View */}
-        {(visitedTabs.has('library') || currentTab === 'library') && <div className={`h-full overflow-y-auto scroll-composited tab-scroll-symmetric pt-[72px] ${currentTab === 'library' ? 'block' : 'hidden'}`} onScroll={markScrolling}>
+        {(visitedTabs.has('library') || currentTab === 'library') && <div data-hover-portal-root="true" className={`relative h-full overflow-y-auto scroll-composited tab-scroll-symmetric pt-[72px] ${currentTab === 'library' ? 'block' : 'hidden'}`} onScroll={markScrolling}>
           {/* Library shelf: cards open the unified title page */}
           <Suspense fallback={<div className="py-12 text-center text-sm text-zinc-500">Loading Library…</div>}>
             <FolderBrowser
@@ -2550,6 +2687,7 @@ export const App: React.FC = () => {
               onClearInitialFilter={handleClearLibraryFilter}
               onChangeRoot={handleChangeRoot}
               onRefresh={handleRefreshLibrary}
+              onWatchTrailer={handleWatchTrailer}
               onOpenFolderDetails={(folder, collectionOnly) => {
                 if (collectionOnly && folder.anilistId != null) {
                   const item: RailItem = {
@@ -2583,7 +2721,32 @@ export const App: React.FC = () => {
         {/* Downloads Tab View (storage usage + files-only deletion) */}
         {(visitedTabs.has('downloads') || currentTab === 'downloads') && <div className={`h-full overflow-y-auto scroll-composited tab-scroll-symmetric pt-[72px] ${currentTab === 'downloads' ? 'block' : 'hidden'}`}>
           <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-zinc-500">Loading Downloads…</div>}>
-            <DownloadsView onRefreshLibrary={handleRefreshLibrary} folders={visibleFolders} />
+            <DownloadsView
+              onRefreshLibrary={handleRefreshLibrary}
+              folders={visibleFolders}
+              settings={settings}
+              onOpenTorrentSettings={() => handleOpenSettings('downloads')}
+              onOpenAnimeFolder={(folderPath, anilistId) => {
+                const norm = (v: string) => v.replace(/[/\\]+$/, '').toLowerCase();
+                const matched = visibleFolders.find((f) => norm(f.folderPath) === norm(folderPath));
+                if (matched) {
+                  setInitialDownloadEpisode(null);
+                  setDetailSource({ kind: 'local', folder: matched });
+                } else if (anilistId) {
+                  handleNotificationAction({
+                    id: `dl-open-${anilistId}`,
+                    kind: 'download',
+                    title: 'Open Anime',
+                    message: 'Open Anime',
+                    createdAt: Date.now(),
+                    read: true,
+                    anilistId,
+                    folderPath,
+                    actionType: 'open-anime',
+                  });
+                }
+              }}
+            />
           </Suspense>
         </div>}
 
@@ -2645,6 +2808,7 @@ export const App: React.FC = () => {
           onOpenWhisper={handleOpenWhisperFolder}
           onOpenDownloads={() => handleSelectTab('downloads')}
           onOpenSettings={handleOpenSettings}
+          onWatchTrailer={handleWatchTrailer}
         />
         </Suspense>
       )}
@@ -2714,7 +2878,13 @@ export const App: React.FC = () => {
           onUpdateSettings={handleSaveSettings}
         />
       )}
+
+      {/* Official Anime Trailer Modal */}
+      {trailerTarget && !activePlayerEpisode && (
+        <TrailerModal target={trailerTarget} onClose={() => setTrailerTarget(null)} />
+      )}
     </div>
+    </CardActionsProvider>
     </ToastProvider>
   );
 };

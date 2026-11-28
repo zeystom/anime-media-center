@@ -21,6 +21,7 @@ const {
   isDeadSwarm,
   initTorrentEngine,
   engineSetEnabled,
+  engineApplyLimits,
   engineAddDownload,
   enginePause,
   engineResume,
@@ -174,8 +175,16 @@ function createFakeClient() {
     torrents: [],
     added: [],
     destroyCalls: [],
+    throttleDownloadCalls: [],
+    throttleUploadCalls: [],
     destroyed: false,
     _listeners: {},
+    throttleDownload(rate) {
+      client.throttleDownloadCalls.push(rate)
+    },
+    throttleUpload(rate) {
+      client.throttleUploadCalls.push(rate)
+    },
     on(event, listener) {
       (client._listeners[event] = client._listeners[event] || []).push(listener)
       return client
@@ -234,19 +243,21 @@ function statusOf(hash) {
 }
 
 /** Standard enabled setup; returns { persistDir, settings, fake, counters }. */
-function setupEngine(settingsOverrides = {}) {
+function setupEngine(settingsOverrides = {}, extraDeps = {}) {
   const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-torrent-engine-'))
   const settings = makeSettings({ enableP2P: true, p2pConsentAcceptedAt: Date.now(), ...settingsOverrides })
   const fake = createFakeClient()
-  const counters = { factoryCalls: 0, states: [] }
+  const counters = { factoryCalls: 0, states: [], completedJobs: [] }
   initTorrentEngine({
     getSettings: () => settings,
     onState: (state) => counters.states.push(state),
+    onJobCompleted: (job) => counters.completedJobs.push(job),
     persistDir,
     createClient: () => {
       counters.factoryCalls += 1
       return fake
     },
+    ...extraDeps,
   })
   return { persistDir, settings, fake, counters }
 }
@@ -1075,6 +1086,151 @@ await expectCase('(12) .torrent caching: cached .torrent buffer passed to client
   assert.strictEqual(cancelRes.success, true)
   assert.strictEqual(fs.existsSync(path.join(torrentDir, `${HASH_A.toLowerCase()}.torrent`)), false, 'cached .torrent was deleted on cancel with removeFiles')
 
+  engineShutdown()
+})
+
+await expectCase('(15) onJobCompleted fires for immediate completion and seeding transition, and completed/seeding jobs are excluded from downloads.json', async () => {
+  engineShutdown()
+  const HASH_COMP = 'f1'.repeat(20)
+  const { persistDir, settings, fake, counters } = setupEngine({ seedMinutesAfterComplete: 0 })
+  const targetDir1 = path.join(persistDir, 'lib-comp', 'Completed Show')
+  fs.mkdirSync(targetDir1, { recursive: true })
+  fake.registry.set(HASH_COMP, {
+    name: 'Completed Show',
+    length: 2048,
+    files: [{ name: 'Completed Show - 01.mkv', path: 'Completed Show - 01.mkv', length: 2048 }],
+  })
+  const addRes = await engineAddDownload({
+    item: magnetItem(HASH_COMP, { title: 'Completed Show - 01 [1080p]' }),
+    title: 'Completed Show',
+    episode: 1,
+    targetFolder: targetDir1,
+  })
+  assert.strictEqual(addRes.success, true)
+  await until(() => statusOf(HASH_COMP) === 'downloading', 'wait for downloading')
+
+  const stageDir = fake.added.at(-1).opts.path
+  fs.mkdirSync(stageDir, { recursive: true })
+  fs.writeFileSync(path.join(stageDir, 'Completed Show - 01.mkv'), 'payload-1')
+  const torrent = latestTorrentOf(fake, HASH_COMP)
+  torrent.progress = 1
+  torrent.downloaded = 2048
+  torrent.emit('done')
+
+  await until(() => statusOf(HASH_COMP) === 'completed', 'wait for completed')
+  assert.strictEqual(counters.completedJobs.some((j) => j.infoHash === HASH_COMP && j.status === 'completed'), true, 'onJobCompleted called on completed')
+  assert.strictEqual(fs.existsSync(path.join(targetDir1, 'Completed Show - 01.mkv')), true, 'exposed file exists in target folder')
+
+  engineShutdown()
+  const persistFile = path.join(persistDir, 'downloads.json')
+  if (fs.existsSync(persistFile)) {
+    const parsed = JSON.parse(fs.readFileSync(persistFile, 'utf8'))
+    const saved = Array.isArray(parsed) ? parsed : (parsed.jobs || [])
+    assert.strictEqual(saved.some((j) => j.infoHash === HASH_COMP), false, 'completed job is NOT persisted into downloads.json')
+  }
+  settings.seedMinutesAfterComplete = 15
+})
+
+await expectCase('(16) seeding pause/resume does not duplicate exposed files and cancel(false) removes staging while keeping exposed files', async () => {
+  engineShutdown()
+  const HASH_SEED = 'f2'.repeat(20)
+  const { persistDir, fake, counters } = setupEngine({ seedMinutesAfterComplete: 30 })
+  const targetDir = path.join(persistDir, 'lib-seed', 'Seed Movie')
+  fs.mkdirSync(targetDir, { recursive: true })
+  fake.registry.set(HASH_SEED, {
+    name: 'Seed Film',
+    length: 4096,
+    files: [{ name: 'Seed Film [1080p].mkv', path: 'Seed Film [1080p].mkv', length: 4096 }],
+  })
+
+  const addRes = await engineAddDownload({
+    item: magnetItem(HASH_SEED, { title: 'Seed Film [1080p]' }),
+    title: 'Seed Film',
+    mediaFormat: 'MOVIE',
+    targetFolder: targetDir,
+  })
+  assert.strictEqual(addRes.success, true)
+  await until(() => ['downloading', 'error'].includes(statusOf(HASH_SEED)), 'wait for seeding test resolution')
+  const seedJobInit = engineGetState().jobs.find((j) => j.infoHash === HASH_SEED)
+  assert.strictEqual(seedJobInit?.status, 'downloading', `expected downloading, got ${seedJobInit?.status}: ${seedJobInit?.error || ''}`)
+
+  const stageDir = fake.added.at(-1).opts.path
+  fs.mkdirSync(stageDir, { recursive: true })
+  fs.writeFileSync(path.join(stageDir, 'Seed Film [1080p].mkv'), 'movie-bytes')
+  const torrent = latestTorrentOf(fake, HASH_SEED)
+  torrent.progress = 1
+  torrent.downloaded = 4096
+  torrent.emit('done')
+
+  await until(() => statusOf(HASH_SEED) === 'seeding', 'wait for seeding state')
+  assert.strictEqual(counters.completedJobs.some((j) => j.infoHash === HASH_SEED && j.status === 'seeding'), true, 'onJobCompleted called on seeding start')
+
+  // Pause & resume while seeding must restore seeding without creating a " (2).mkv" duplicate
+  const pauseRes = await enginePause(HASH_SEED)
+  assert.strictEqual(pauseRes.success, true)
+  assert.strictEqual(statusOf(HASH_SEED), 'paused')
+  const resumeRes = await engineResume(HASH_SEED)
+  assert.strictEqual(resumeRes.success, true)
+  assert.strictEqual(statusOf(HASH_SEED), 'seeding', 'resumed seeding job returns directly to seeding')
+
+  const nonHiddenFiles = fs.readdirSync(targetDir).filter((n) => !n.startsWith('.'))
+  assert.deepStrictEqual(nonHiddenFiles, ['Seed Film [1080p].mkv'], 'pause/resume seeding did not create duplicate (2).mkv file')
+
+  // Stop seeding (cancel with removeFiles=false) cleans .anime-center-staging while keeping exposed video file
+  const stopRes = await engineCancel(HASH_SEED, false)
+  assert.strictEqual(stopRes.success, true)
+  assert.strictEqual(statusOf(HASH_SEED), undefined)
+  assert.strictEqual(fs.existsSync(path.join(targetDir, 'Seed Film [1080p].mkv')), true, 'exposed video file preserved after stopping seeding')
+  assert.strictEqual(fs.existsSync(path.join(targetDir, '.anime-center-staging')), false, '.anime-center-staging cleaned up when stopping seeding')
+  engineShutdown()
+})
+
+await expectCase('(17) engineApplyLimits throttles download/upload with bytes/s and uses -1 for unlimited', async () => {
+  engineShutdown()
+  const { settings, fake } = setupEngine({ downloadSpeedLimitMBps: 5, uploadSpeedLimitMBps: 2 })
+  await until(() => engineGetState().enabled === true, 'client initialized')
+
+  fake.throttleDownloadCalls.length = 0
+  fake.throttleUploadCalls.length = 0
+  engineApplyLimits()
+  assert.strictEqual(fake.throttleDownloadCalls.at(-1), 5 * 1024 * 1024)
+  assert.strictEqual(fake.throttleUploadCalls.at(-1), 2 * 1024 * 1024)
+
+  settings.downloadSpeedLimitMBps = 0
+  settings.uploadSpeedLimitMBps = 0
+  engineApplyLimits()
+  assert.strictEqual(fake.throttleDownloadCalls.at(-1), -1, '0 MB/s translates to -1 unlimited download in WebTorrent')
+  assert.strictEqual(fake.throttleUploadCalls.at(-1), -1, '0 MB/s translates to -1 unlimited upload in WebTorrent')
+  engineShutdown()
+})
+
+await expectCase('(18) season pack with duplicate episode variants selects only the best single variant per episode', async () => {
+  engineShutdown()
+  const HASH_DUP = 'f3'.repeat(20)
+  const { fake } = setupEngine()
+  fake.registry.set(HASH_DUP, {
+    files: [
+      { name: 'Fool Night - 01 [720p].mkv', path: 'Fool Night Batch/Fool Night - 01 [720p].mkv' },
+      { name: 'Fool Night - 01 [1080p][REPACK].mkv', path: 'Fool Night Batch/Fool Night - 01 [1080p][REPACK].mkv' },
+      { name: 'Fool Night - 02 [1080p].mkv', path: 'Fool Night Batch/Fool Night - 02 [1080p].mkv' },
+    ],
+  })
+  const res = await engineAddDownload({
+    item: magnetItem(HASH_DUP, { title: 'Fool Night Complete Batch' }),
+    title: 'Fool Night',
+    episode: null,
+  })
+  assert.strictEqual(res.success, true)
+  await until(() => ['downloading', 'error'].includes(statusOf(HASH_DUP)), 'batch file selection resolves')
+  const selected = latestTorrentOf(fake, HASH_DUP).files.filter((file) => file.selected).map((file) => file.path)
+  assert.deepStrictEqual(
+    selected.sort(),
+    [
+      'Fool Night Batch/Fool Night - 01 [1080p][REPACK].mkv',
+      'Fool Night Batch/Fool Night - 02 [1080p].mkv',
+    ].sort(),
+    'only one best variant per episode is selected from batch with duplicate episode releases',
+  )
   engineShutdown()
 })
 

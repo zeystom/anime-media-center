@@ -41,6 +41,12 @@ export interface CatalogNextAiringEpisode {
   timeUntilAiring: number;
 }
 
+export interface CatalogTrailer {
+  id: string;
+  site: 'youtube' | 'dailymotion';
+  thumbnail: string | null;
+}
+
 export interface CatalogItem {
   anilistId: number;
   idMal: number | null;
@@ -49,6 +55,7 @@ export interface CatalogItem {
   synonyms: string[];
   posterUrl: string | null;
   bannerUrl: string | null;
+  trailer: CatalogTrailer | null;
   description: string | null;
   genres: string[];
   tags: string[];
@@ -65,6 +72,8 @@ export interface CatalogItem {
   startDate: { year: number | null; month: number | null; day: number | null } | null;
   nextAiringEpisode: CatalogNextAiringEpisode | null;
   studios: string[];
+  /** Non-original voice actor language codes when fetched via DETAILS_QUERY, or null on list items. */
+  dubLanguages: string[] | null;
 }
 
 export interface CatalogRelatedTitle extends CatalogItem {
@@ -221,6 +230,61 @@ export function pickEnglishSynonym(synonyms?: string[] | null): string | null {
   return candidates[0];
 }
 
+export function normalizeTrailer(
+  rawTrailer: { id?: string | null; site?: string | null; thumbnail?: string | null } | null | undefined
+): CatalogTrailer | null {
+  const id = typeof rawTrailer?.id === 'string' ? rawTrailer.id.trim() : '';
+  if (!id || !/^[A-Za-z0-9_-]{5,32}$/.test(id)) return null;
+  const siteRaw = typeof rawTrailer?.site === 'string' ? rawTrailer.site.trim().toLowerCase() : 'youtube';
+  if (siteRaw === 'youtube' || siteRaw === 'yt') {
+    return {
+      id,
+      site: 'youtube',
+      thumbnail: typeof rawTrailer?.thumbnail === 'string' && rawTrailer.thumbnail ? rawTrailer.thumbnail : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+    };
+  }
+  if (siteRaw === 'dailymotion') {
+    return {
+      id,
+      site: 'dailymotion',
+      thumbnail: typeof rawTrailer?.thumbnail === 'string' && rawTrailer.thumbnail ? rawTrailer.thumbnail : null,
+    };
+  }
+  return null;
+}
+
+function normalizeAniListVoiceLanguage(rawLang: string | null | undefined): string | null {
+  if (typeof rawLang !== 'string') return null;
+  const cleaned = rawLang.trim().toLowerCase();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('english')) return 'en';
+  if (cleaned.startsWith('japanese')) return 'ja';
+  if (cleaned.startsWith('russian')) return 'ru';
+  if (cleaned.startsWith('spanish')) return 'es';
+  if (cleaned.startsWith('german')) return 'de';
+  if (cleaned.startsWith('french')) return 'fr';
+  if (cleaned.startsWith('portuguese')) return 'pt';
+  if (cleaned.startsWith('italian')) return 'it';
+  if (cleaned.startsWith('korean')) return 'ko';
+  if (cleaned.startsWith('chinese') || cleaned.startsWith('mandarin') || cleaned.startsWith('cantonese')) return 'zh';
+  return cleaned.slice(0, 2);
+}
+
+function extractDubLanguages(raw: AniListMedia): string[] | null {
+  if (!raw?.characters || !Array.isArray(raw.characters.edges)) return null;
+  const origin = String(raw.countryOfOrigin || 'JP').toUpperCase();
+  const nativeLang = origin === 'CN' || origin === 'TW' || origin === 'HK' ? 'zh' : origin === 'KR' ? 'ko' : 'ja';
+  const langs = new Set<string>();
+  for (const edge of raw.characters.edges) {
+    if (!edge || !Array.isArray(edge.voiceActors)) continue;
+    for (const va of edge.voiceActors) {
+      const code = normalizeAniListVoiceLanguage(va?.languageV2);
+      if (code && code !== nativeLang) langs.add(code);
+    }
+  }
+  return Array.from(langs);
+}
+
 /**
  * Converts a raw AniList media object into the normalized CatalogItem shape.
  * HTML tags are stripped from the description (same approach as kitsu.ts).
@@ -241,6 +305,7 @@ export function normalizeMedia(raw: AniListMedia): CatalogItem {
     synonyms: Array.isArray(raw?.synonyms) ? raw.synonyms.filter((s) => typeof s === 'string' && s.length > 0) : [],
     posterUrl: raw?.coverImage?.extraLarge || raw?.coverImage?.large || null,
     bannerUrl: raw?.bannerImage || null,
+    trailer: normalizeTrailer(raw?.trailer),
     description: cleanedDescription ? cleanedDescription : null,
     genres: Array.isArray(raw?.genres) ? raw.genres : [],
     // Names only; tag rank (agreement %) is fetched but intentionally not
@@ -274,6 +339,7 @@ export function normalizeMedia(raw: AniListMedia): CatalogItem {
     studios: Array.isArray(raw?.studios?.nodes)
       ? raw.studios.nodes.map((n) => n?.name).filter((n): n is string => !!n)
       : [],
+    dubLanguages: extractDubLanguages(raw),
   };
 }
 
@@ -596,6 +662,9 @@ export async function getCatalogDetails(anilistId: number): Promise<CatalogItem 
   }, {
     emptyValue: null,
     isFresh: (entry) => {
+      if (entry.data && (!('trailer' in entry.data) || !('dubLanguages' in entry.data))) {
+        return false;
+      }
       if (entry.data?.status === 'FINISHED') return true;
       const nextAt = entry.data?.nextAiringEpisode?.airingAt;
       if (typeof nextAt === 'number' && Number.isFinite(nextAt) && nextAt > 0) {
@@ -604,6 +673,111 @@ export async function getCatalogDetails(anilistId: number): Promise<CatalogItem 
       return true;
     },
   });
+}
+
+const TTL_TRAILER_HIT_MS = 7 * 24 * 60 * 60 * 1000;
+const trailerNegativeMem = new Map<string, number>();
+
+async function fetchJsonWithTimeout(url: string, headers: Record<string, string>, timeoutMs = 5500): Promise<any | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolves a playable official trailer (YouTube / Dailymotion) for an anime:
+ * checks AniList `trailer` first, then falls back to Jikan v4 (by idMal) and
+ * Kitsu (by title). Positive hits cache on disk for 7 days; misses backoff 1h.
+ */
+export async function getAnimeTrailer(params: {
+  anilistId?: number | null;
+  idMal?: number | null;
+  title?: string | null;
+}): Promise<CatalogTrailer | null> {
+  const anilistId = typeof params?.anilistId === 'number' && params.anilistId > 0 ? Math.trunc(params.anilistId) : null;
+  let idMal = typeof params?.idMal === 'number' && params.idMal > 0 ? Math.trunc(params.idMal) : null;
+  let lookupTitle = typeof params?.title === 'string' ? params.title.trim() : '';
+
+  const cacheKey = anilistId
+    ? `trailer_v1_${anilistId}`
+    : idMal
+      ? `trailer_v1_mal_${idMal}`
+      : `trailer_v1_q_${crypto.createHash('md5').update(lookupTitle.toLowerCase()).digest('hex')}`;
+
+  const mem = memoryCache.get(cacheKey);
+  if (mem && Date.now() - mem.fetchedAt < TTL_TRAILER_HIT_MS && mem.data) {
+    return mem.data as CatalogTrailer;
+  }
+  const disk = readDiskCache(cacheKey);
+  if (disk && Date.now() - disk.fetchedAt < TTL_TRAILER_HIT_MS && disk.data) {
+    memoryCache.set(cacheKey, disk);
+    return disk.data as CatalogTrailer;
+  }
+  const missAt = trailerNegativeMem.get(cacheKey);
+  if (missAt && Date.now() - missAt < 60 * 60 * 1000) {
+    return null;
+  }
+
+  let resolved: CatalogTrailer | null = null;
+  if (anilistId) {
+    const details = await getCatalogDetails(anilistId).catch(() => null);
+    if (details?.trailer) {
+      resolved = details.trailer;
+    }
+    if (!idMal && details?.idMal) idMal = details.idMal;
+    if (!lookupTitle && details) {
+      lookupTitle = details.title.english || details.title.romaji || '';
+    }
+  }
+
+  // Fallback 1: Jikan v4 (MyAnimeList) when idMal is known
+  if (!resolved && idMal) {
+    const jikan = await fetchJsonWithTimeout(`https://api.jikan.moe/v4/anime/${idMal}`, {
+      Accept: 'application/json',
+    });
+    const rawYt = jikan?.data?.trailer?.youtube_id || null;
+    const embedUrl = typeof jikan?.data?.trailer?.embed_url === 'string' ? jikan.data.trailer.embed_url : '';
+    const embedIdMatch = /\/embed\/([A-Za-z0-9_-]{5,32})/.exec(embedUrl);
+    const ytId = rawYt || embedIdMatch?.[1] || null;
+    if (ytId) {
+      resolved = normalizeTrailer({ id: ytId, site: 'youtube', thumbnail: jikan?.data?.trailer?.images?.maximum_image_url || null });
+    }
+  }
+
+  // Fallback 2: Kitsu text lookup by anime title
+  if (!resolved && lookupTitle) {
+    const kitsu = await fetchJsonWithTimeout(
+      `https://kitsu.io/api/edge/anime?filter[text]=${encodeURIComponent(lookupTitle)}&page[limit]=3`,
+      { Accept: 'application/vnd.api+json' }
+    );
+    const list = Array.isArray(kitsu?.data) ? kitsu.data : [];
+    for (const item of list) {
+      const ytId = item?.attributes?.youtubeVideoId;
+      const normalized = normalizeTrailer({ id: ytId, site: 'youtube' });
+      if (normalized) {
+        resolved = normalized;
+        break;
+      }
+    }
+  }
+
+  if (resolved) {
+    const entry: CacheEntry<CatalogTrailer> = { data: resolved, fetchedAt: Date.now() };
+    memoryCache.set(cacheKey, entry);
+    writeDiskCache(cacheKey, entry);
+    return resolved;
+  }
+
+  trailerNegativeMem.set(cacheKey, Date.now());
+  return null;
 }
 
 const MAX_FRANCHISE_ANIME = 150;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { AiringEntry, CatalogItem, GenrePickRail } from '../types'
+import type { AiringEntry, CatalogItem, CatalogTrailer, GenrePickRail } from '../types'
 import { resolveAnimeTitle } from '../utils/title'
 
 /**
@@ -13,12 +13,18 @@ export interface RailItem {
   title: string
   posterUrl: string | null
   bannerUrl?: string | null
+  trailer?: CatalogTrailer | null
+  description?: string | null
+  dubLanguages?: string[] | null
   averageScore?: number | null
   episodesCount?: number | null
+  durationMinutes?: number | null
   format?: string
   status?: string
   isAdult?: boolean
   genres?: string[]
+  studios?: string[]
+  season?: string | null
   seasonYear?: number | null
   airingAt?: number | null
   airingEpisode?: number | null
@@ -86,12 +92,18 @@ export function toRailItem(item: CatalogItem | AiringEntry): RailItem {
     title: resolvedTitle,
     posterUrl: catalog.posterUrl,
     bannerUrl: catalog.bannerUrl,
+    trailer: catalog.trailer ?? null,
+    description: catalog.description ?? null,
+    dubLanguages: catalog.dubLanguages ?? null,
     averageScore: catalog.averageScore,
     episodesCount: catalog.episodesCount,
+    durationMinutes: catalog.durationMinutes ?? null,
     format: catalog.format ?? undefined,
     status: catalog.status ?? undefined,
     isAdult: catalog.isAdult,
     genres: catalog.genres,
+    studios: catalog.studios,
+    season: catalog.season ?? null,
     seasonYear: catalog.seasonYear ?? catalog.startDate?.year ?? null,
     airingAt: catalog.nextAiringEpisode ? catalog.nextAiringEpisode.airingAt : null,
     airingEpisode: catalog.nextAiringEpisode ? catalog.nextAiringEpisode.episode : null,

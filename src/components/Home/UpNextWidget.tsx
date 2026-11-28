@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Play, X } from 'lucide-react';
+import { ArrowRight, Film, Play, X } from 'lucide-react';
 import { Episode, HeroBannerSources, PlaybackProgress, RemoteEpisodesResult } from '../../types';
 import { formatTime, cleanSeriesTitle, cleanEpisodeTitle, resolveEpisodeBadgeLabel, resolveResumeUnitLabel } from '../../utils/format';
 import { buildHeroBannerCandidates, invalidateResolvedHeroBanner, useResolvedHeroBanner } from '../../utils/heroBanner';
@@ -20,11 +20,12 @@ interface UpNextWidgetProps {
   data: UpNextData;
   onPlay: (episode: Episode, startAt?: number) => void;
   onOpenDetails?: () => void;
+  onWatchTrailer?: () => void;
 }
 
 const hueByUrlCache = new Map<string, number | null>();
 
-const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDetails }) => {
+const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDetails, onWatchTrailer }) => {
   const { progress, episode, seasonName, posterUrl, bannerUrl, anilistId, isUpNext } = data;
 
   // Use hosted artwork only. The local thumbnail endpoint may need to seek and
@@ -481,6 +482,9 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
           </button>
           {onOpenDetails && <button onClick={onOpenDetails} className="home-hero-btn-secondary inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/[0.06] px-6 py-4 text-[15px] font-semibold text-zinc-100 backdrop-blur transition hover:bg-white/10">
             Anime overview <ArrowRight className="h-[18px] w-[18px]" />
+          </button>}
+          {onWatchTrailer && <button type="button" onClick={onWatchTrailer} className="home-hero-btn-secondary inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/[0.06] px-6 py-4 text-[15px] font-semibold text-zinc-100 backdrop-blur transition hover:bg-white/10">
+            <Film className="h-[18px] w-[18px] text-rose-300" /> Watch Trailer
           </button>}
         </div>
         </div>
