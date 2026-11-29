@@ -30,6 +30,7 @@ import {
   type AniListFranchiseNode,
   type AniListMedia,
   type AniListSeason,
+  type AniListTag,
 } from './anilist.ts';
 import type { DiscoverCatalogParams } from './types.ts';
 
@@ -47,6 +48,13 @@ export interface CatalogTrailer {
   thumbnail: string | null;
 }
 
+export interface CatalogTag {
+  name: string;
+  rank: number | null;
+  isSpoiler: boolean;
+  category: string | null;
+}
+
 export interface CatalogItem {
   anilistId: number;
   idMal: number | null;
@@ -59,6 +67,7 @@ export interface CatalogItem {
   description: string | null;
   genres: string[];
   tags: string[];
+  tagDetails?: CatalogTag[];
   averageScore: number | null;
   popularity: number | null;
   trending: number | null;
@@ -110,6 +119,7 @@ export interface GenrePickRail {
 
 const memoryCache = new Map<string, CacheEntry<unknown>>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
+const staleRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 const TTL_TRENDING_MS = 30 * 60 * 1000; // 30 minutes
 const TTL_POPULAR_SEASON_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -141,13 +151,28 @@ function readDiskCache(cacheName: string): CacheEntry<unknown> | null {
   }
 }
 
+function hasNonEmptyCacheData(data: unknown): boolean {
+  if (Array.isArray(data)) return data.length > 0;
+  return data !== null && data !== undefined;
+}
+
 /**
  * Persists a cache entry to disk (best effort; never throws).
  */
 function writeDiskCache(cacheName: string, entry: CacheEntry<unknown>): void {
   try {
     const cacheFile = path.join(storage.getMetadataCacheDir(), `catalog_${cacheName}.json`);
-    fs.writeFileSync(cacheFile, JSON.stringify(entry, null, 2), 'utf-8');
+    fs.writeFileSync(cacheFile, JSON.stringify(entry), 'utf-8');
+  } catch (err: any) {
+    console.error(`Failed to write catalog cache ${cacheName}:`, err?.message || err);
+  }
+}
+
+async function writeDiskCacheAsync(cacheName: string, entry: CacheEntry<unknown>): Promise<void> {
+  try {
+    const cacheFile = path.join(storage.getMetadataCacheDir(), `catalog_${cacheName}.json`);
+    await fs.promises.mkdir(path.dirname(cacheFile), { recursive: true });
+    await fs.promises.writeFile(cacheFile, JSON.stringify(entry), 'utf-8');
   } catch (err: any) {
     console.error(`Failed to write catalog cache ${cacheName}:`, err?.message || err);
   }
@@ -162,7 +187,7 @@ async function cachedServiceCall<T>(
   cacheName: string,
   ttlMs: number,
   fetcher: () => Promise<T>,
-  options: { emptyValue: T; useDiskCache?: boolean; throwOnError?: boolean; isFresh?: (entry: CacheEntry<T>) => boolean }
+  options: { emptyValue: T; useDiskCache?: boolean; throwOnError?: boolean; staleWhileRevalidate?: boolean; isFresh?: (entry: CacheEntry<T>) => boolean }
 ): Promise<T> {
   const useDiskCache = options.useDiskCache !== false;
   const freshCheck = (entry: CacheEntry<T>) =>
@@ -184,7 +209,40 @@ async function cachedServiceCall<T>(
     }
   }
 
-  // 3. In-flight deduplication
+  // 3. Stale-while-revalidate for listing sections: serve non-empty cached data
+  //    immediately and schedule one deduped background refresh after cold boot.
+  const staleEntry = disk ?? mem;
+  if (options.staleWhileRevalidate && staleEntry && hasNonEmptyCacheData(staleEntry.data)) {
+    memoryCache.set(cacheName, staleEntry);
+    if (!inFlightRequests.has(cacheName) && !staleRefreshTimers.has(cacheName)) {
+      const timer = setTimeout(() => {
+        staleRefreshTimers.delete(cacheName);
+        if (inFlightRequests.has(cacheName)) return;
+        const refresh = (async () => {
+          try {
+            const data = await fetcher();
+            const entry: CacheEntry<T> = { data, fetchedAt: Date.now() };
+            memoryCache.set(cacheName, entry);
+            if (useDiskCache) {
+              await writeDiskCacheAsync(cacheName, entry);
+            }
+            return data;
+          } catch (err: any) {
+            console.warn(`Background catalog refresh failed for ${cacheName}:`, err?.message || err);
+            return staleEntry.data as T;
+          } finally {
+            inFlightRequests.delete(cacheName);
+          }
+        })();
+        inFlightRequests.set(cacheName, refresh);
+      }, 4000);
+      timer.unref?.();
+      staleRefreshTimers.set(cacheName, timer);
+    }
+    return staleEntry.data as T;
+  }
+
+  // 4. In-flight deduplication
   const pending = inFlightRequests.get(cacheName);
   if (pending) {
     return pending as Promise<T>;
@@ -196,7 +254,7 @@ async function cachedServiceCall<T>(
       const entry: CacheEntry<T> = { data, fetchedAt: Date.now() };
       memoryCache.set(cacheName, entry);
       if (useDiskCache) {
-        writeDiskCache(cacheName, entry);
+        await writeDiskCacheAsync(cacheName, entry);
       }
       return data;
     } catch (err: any) {
@@ -311,6 +369,17 @@ export function normalizeMedia(raw: AniListMedia): CatalogItem {
     // Names only; tag rank (agreement %) is fetched but intentionally not
     // surfaced to keep the IPC payload lean.
     tags: Array.isArray(raw?.tags) ? raw.tags.map((t) => t?.name).filter((n): n is string => !!n) : [],
+    tagDetails: Array.isArray(raw?.tags)
+      ? raw.tags
+          .filter((t): t is AniListTag => Boolean(t && typeof t.name === 'string' && t.name.trim()))
+          .map((t) => ({
+            name: t.name.trim(),
+            rank: typeof t.rank === 'number' ? t.rank : null,
+            isSpoiler: Boolean(t.isMediaSpoiler || t.isGeneralSpoiler),
+            category: typeof t.category === 'string' && t.category.trim() ? t.category.trim() : null,
+          }))
+          .sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1))
+      : [],
     averageScore: typeof raw?.averageScore === 'number' ? raw.averageScore : null,
     popularity: typeof raw?.popularity === 'number' ? raw.popularity : null,
     trending: typeof raw?.trending === 'number' ? raw.trending : null,
@@ -391,7 +460,7 @@ export async function getTrending(perPage = DEFAULT_LIST_PER_PAGE): Promise<Cata
   return cachedServiceCall('trending_jp', TTL_TRENDING_MS, async () => {
     const media = await queryTrending(perPage);
     return media.map(normalizeMedia);
-  }, { emptyValue: [] });
+  }, { emptyValue: [], staleWhileRevalidate: true });
 }
 
 /**
@@ -403,7 +472,7 @@ export async function getPopularSeason(perPage = DEFAULT_LIST_PER_PAGE): Promise
   return cachedServiceCall(`popular_season_jp_${season}_${year}`, TTL_POPULAR_SEASON_MS, async () => {
     const media = await queryPopularSeason(season, year, perPage);
     return media.map(normalizeMedia);
-  }, { emptyValue: [] });
+  }, { emptyValue: [], staleWhileRevalidate: true });
 }
 
 const DISCOVER_PAGE_SIZE = 30;
@@ -492,7 +561,7 @@ export async function getAllTimePopular(perPage = DEFAULT_LIST_PER_PAGE): Promis
   return cachedServiceCall('all_time_popular_jp', TTL_ALL_TIME_POPULAR_MS, async () => {
     const media = await queryAllTimePopular(perPage);
     return media.map(normalizeMedia);
-  }, { emptyValue: [] });
+  }, { emptyValue: [], staleWhileRevalidate: true });
 }
 
 const HOME_PICK_GENRES = ['Action', 'Fantasy', 'Comedy', 'Drama', 'Sci-Fi'];
@@ -546,7 +615,7 @@ export async function getGenrePicks(): Promise<GenrePickRail[]> {
       selected.forEach((media) => used.add(media.id));
       return { genre, items: selected.map(normalizeMedia) };
     });
-  }, { emptyValue: [] });
+  }, { emptyValue: [], staleWhileRevalidate: true });
 }
 
 /**
@@ -584,7 +653,7 @@ export async function getAiringSchedule(weekOffset = 0): Promise<AiringEntry[]> 
     }
     items.sort((a, b) => a.airingAt - b.airingAt || a.anilistId - b.anilistId || (a.episode ?? 0) - (b.episode ?? 0));
     return items;
-  }, { emptyValue: [] });
+  }, { emptyValue: [], staleWhileRevalidate: true });
 }
 
 /**
@@ -662,7 +731,7 @@ export async function getCatalogDetails(anilistId: number): Promise<CatalogItem 
   }, {
     emptyValue: null,
     isFresh: (entry) => {
-      if (entry.data && (!('trailer' in entry.data) || !('dubLanguages' in entry.data))) {
+      if (entry.data && (!('trailer' in entry.data) || !('dubLanguages' in entry.data) || !('tagDetails' in entry.data))) {
         return false;
       }
       if (entry.data?.status === 'FINISHED') return true;

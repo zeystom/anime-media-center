@@ -24,6 +24,7 @@ class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error in React:', error, errorInfo);
+    window.__kaikoExitSplash?.();
   }
 
   public render() {
@@ -53,10 +54,19 @@ class ErrorBoundary extends Component<Props, State> {
   }
 }
 
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </React.StrictMode>
-);
+async function bootstrapApp() {
+  try {
+    await (window.electronAPI?.waitForBackendReady?.() ?? Promise.resolve());
+  } catch {}
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+  ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </React.StrictMode>
+  );
+}
+
+void bootstrapApp();

@@ -8,7 +8,7 @@
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Bell, BellRing, Check, CheckCircle, ChevronDown, Compass, Copy, Download, Film, Heart, Play, Plus, Star, Trash2, Volume2, Wand2, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, Bell, BellRing, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Compass, Copy, Download, EyeOff, Film, HardDrive, Heart, Play, Plus, Search, Star, Trash2, Volume2, Wand2, X } from 'lucide-react'
 import { DownloadFolderMenu } from '../common/DownloadFolderMenu'
 import type { TrailerModalTarget } from '../common/TrailerModal'
 import type {
@@ -31,7 +31,6 @@ import type { RailItem } from '../../hooks/useCatalog'
 import type { FavouriteAnime, FollowedAnime, SettingsTabId } from '../../types/notifications'
 import { findAllLocalFolders, mergeLocalFolders, useLocalStatus } from '../../hooks/useLocalStatus'
 import { useUserLibrary } from '../../hooks/useUserLibrary'
-import { StatusBadges } from '../common/StatusBadges'
 import { DownloadActionButton } from '../common/DownloadActionButton'
 import { ReleasePickerModal } from '../P2P/ReleasePickerModal'
 import { detectSeasonFromTitle, getTorrentLanguageLabel } from '../../lib/releaseParser/releaseClassification.ts'
@@ -115,8 +114,12 @@ interface MergedEpisodeRow {
   remote?: RemoteEpisodeInfo
 }
 
-// Episode grid page size: 4 rows of 4 tiles at full width.
-const EPISODES_PER_PAGE = 16
+// Episode grid page size: divides evenly into both 4-col and 5-col grids.
+const EPISODES_PER_PAGE = 20
+// Standard 1–2 cour seasons stay on a single uninterrupted page.
+const SINGLE_PAGE_MAX_EPISODES = 25
+// 5 * 20 = 100 episodes per macro chapter tab on long-running anime.
+const PAGES_PER_MACRO_GROUP = 5
 
 const STATUS_OPTIONS: { value: UserListStatus; label: string }[] = [
   { value: 'watching', label: 'Watching' },
@@ -169,18 +172,18 @@ const STATUS_THEME: Record<
 
 const DOWNLOAD_TOOLTIP = 'Connect the P2P indexers in Settings to download this title'
 
-function statusChipClass(status: string): string {
+function statusDotClass(status: string): string {
   switch (status) {
     case 'RELEASING':
-      return 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+      return 'text-emerald-300'
     case 'FINISHED':
-      return 'border-zinc-500/30 bg-zinc-500/15 text-zinc-300'
+      return 'text-zinc-400'
     case 'NOT_YET_RELEASED':
-      return 'border-sky-500/30 bg-sky-500/15 text-sky-300'
+      return 'text-sky-300'
     case 'HIATUS':
-      return 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+      return 'text-amber-300'
     default:
-      return 'border-zinc-700/60 bg-zinc-800/80 text-zinc-300'
+      return 'text-zinc-400'
   }
 }
 
@@ -214,7 +217,7 @@ function torrentJobForEpisode(jobs: P2pState['jobs'], anilistId: number | null, 
 const MetaChip: React.FC<{ children: React.ReactNode; className?: string; title?: string }> = ({ children, className, title }) => (
   <span
     title={title}
-    className={`inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/40 px-2 py-0.5 text-xs font-semibold text-zinc-200 backdrop-blur-sm ${className || ''}`}
+    className={`inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.10] bg-[#0e0914]/72 px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold tracking-[0.01em] text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${className || ''}`}
   >
     {children}
   </span>
@@ -282,9 +285,12 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
   const [posterFailed, setPosterFailed] = useState(false)
   const [posterAspect, setPosterAspect] = useState<{ url: string; ratio: number } | null>(null)
   const [artworkHue, setArtworkHue] = useState<number | null>(null)
+  const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(() => new Set())
+  const [showAllTags, setShowAllTags] = useState(false)
   // Episodes are shown in pages of 16 (4 rows) so a 100-episode season does
   // not mean 100 API-driven tiles and endless scrolling.
   const [episodePage, setEpisodePage] = useState(1)
+  const [episodeSearchQuery, setEpisodeSearchQuery] = useState('')
 
   // Files-only deletion state (season or single episode). Deleted episode
   // paths are filtered out of the merged list immediately; the library refresh
@@ -529,6 +535,9 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       }
     }
     void load()
+    setRevealedSpoilers(new Set())
+    setShowAllTags(false)
+    setEpisodeSearchQuery('')
     return () => {
       cancelled = true
       unsubscribeUpdates?.()
@@ -626,6 +635,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       seasonYear: details?.seasonYear ?? railItem?.seasonYear ?? null,
       nextAiringEpisodeNumber: details?.nextAiringEpisode?.episode ?? railItem?.airingEpisode ?? null,
       genres: details?.genres ?? localFolder?.genres ?? [],
+      tagDetails: details?.tagDetails ?? (details?.tags?.map((name) => ({ name, rank: null, isSpoiler: false, category: null })) ?? []),
       description: stripHtml(details?.description ?? localFolder?.synopsis ?? null),
       idMal: details?.idMal ?? railItem?.idMal ?? entryIdMal ?? null,
     }
@@ -956,13 +966,86 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     return Array.from(byNum.values()).sort((a, b) => a.num - b.num)
   }, [localRows, remoteEpisodes, episodeTotal, airedThrough, details, detailsLoading, remoteEpisodesLoading])
 
-  // Paged slice of the merged rows (4 rows of 4 tiles).
-  const episodePageCount = Math.max(1, Math.ceil(mergedRows.length / EPISODES_PER_PAGE))
+  // Paged / filtered slice of the merged rows.
+  const isPaginated = mergedRows.length > SINGLE_PAGE_MAX_EPISODES
+  const episodePageCount = isPaginated ? Math.max(1, Math.ceil(mergedRows.length / EPISODES_PER_PAGE)) : 1
   const safeEpisodePage = Math.min(episodePage, episodePageCount)
-  const visibleEpisodeRows = useMemo(
-    () => mergedRows.slice((safeEpisodePage - 1) * EPISODES_PER_PAGE, safeEpisodePage * EPISODES_PER_PAGE),
-    [mergedRows, safeEpisodePage]
-  )
+  const trimmedEpQuery = episodeSearchQuery.trim().toLowerCase()
+
+  const filteredEpisodeRows = useMemo(() => {
+    if (!trimmedEpQuery) return []
+    const matches = mergedRows.filter((row) => {
+      const numStr = String(row.num)
+      if (numStr === trimmedEpQuery || numStr.startsWith(trimmedEpQuery)) return true
+      const candidates = [row.remote?.title, row.local?.kitsuTitle, row.local?.episodeTitle]
+      return candidates.some((t) => !!t && t.toLowerCase().includes(trimmedEpQuery))
+    })
+    matches.sort((a, b) => {
+      const aExact = String(a.num) === trimmedEpQuery ? 0 : 1
+      const bExact = String(b.num) === trimmedEpQuery ? 0 : 1
+      if (aExact !== bExact) return aExact - bExact
+      return a.num - b.num
+    })
+    return matches.slice(0, 40)
+  }, [mergedRows, trimmedEpQuery])
+
+  const visibleEpisodeRows = useMemo(() => {
+    if (trimmedEpQuery) return filteredEpisodeRows
+    if (!isPaginated) return mergedRows
+    return mergedRows.slice((safeEpisodePage - 1) * EPISODES_PER_PAGE, safeEpisodePage * EPISODES_PER_PAGE)
+  }, [mergedRows, safeEpisodePage, isPaginated, trimmedEpQuery, filteredEpisodeRows])
+
+  const episodeRanges = useMemo(() => {
+    if (!isPaginated) return []
+    return Array.from({ length: episodePageCount }, (_, idx) => {
+      const page = idx + 1
+      const start = idx * EPISODES_PER_PAGE
+      const end = Math.min(mergedRows.length, page * EPISODES_PER_PAGE)
+      const first = mergedRows[start]?.num ?? start + 1
+      const last = mergedRows[end - 1]?.num ?? end
+      return {
+        page,
+        first,
+        last,
+        label: first === last ? `${first}` : `${first}–${last}`,
+      }
+    })
+  }, [mergedRows, episodePageCount, isPaginated])
+
+  const macroGroups = useMemo(() => {
+    if (episodeRanges.length <= 6) return []
+    const groups: Array<{ index: number; startPage: number; label: string; ranges: typeof episodeRanges }> = []
+    for (let i = 0; i < episodeRanges.length; i += PAGES_PER_MACRO_GROUP) {
+      const slice = episodeRanges.slice(i, i + PAGES_PER_MACRO_GROUP)
+      if (slice.length === 0) continue
+      const first = slice[0].first
+      const last = slice[slice.length - 1].last
+      groups.push({
+        index: groups.length,
+        startPage: slice[0].page,
+        label: first === last ? `${first}` : `${first}–${last}`,
+        ranges: slice,
+      })
+    }
+    return groups
+  }, [episodeRanges])
+
+  const activeMacroIndex = Math.floor((safeEpisodePage - 1) / PAGES_PER_MACRO_GROUP)
+  const activeSubRanges = macroGroups.length > 0
+    ? (macroGroups[activeMacroIndex]?.ranges ?? episodeRanges)
+    : episodeRanges
+
+  const handleSearchSubmit = (event: React.FormEvent) => {
+    event.preventDefault()
+    const numeric = Number.parseInt(episodeSearchQuery.trim(), 10)
+    if (!Number.isFinite(numeric) || numeric <= 0 || !isPaginated || mergedRows.length === 0) return
+    let idx = mergedRows.findIndex((row) => row.num === numeric)
+    if (idx < 0) idx = mergedRows.findIndex((row) => row.num >= numeric)
+    if (idx < 0) idx = mergedRows.length - 1
+    const targetPage = Math.floor(idx / EPISODES_PER_PAGE) + 1
+    setEpisodePage(Math.min(episodePageCount, Math.max(1, targetPage)))
+    setEpisodeSearchQuery('')
+  }
 
   // One-episode entries of ANY format (OVAs, specials, music videos, 1-ep
   // TV shorts) get the film treatment: the hero Play/Resume + Download
@@ -1067,8 +1150,8 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     })
   }, [relatedTitles, details])
 
-  // Tech tag chips (LOCAL only): release tags from the first local file plus
-  // folder-level subtitle flags.
+  // Tech tag chips (LOCAL only): release specs from the first local file
+  // (subtitle badges live alongside status pills to avoid duplicates).
   const techChips = useMemo(() => {
     if (!localFolder) return []
     const chips: string[] = []
@@ -1079,11 +1162,27 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       if (parsed.videoTerm) chips.push(parsed.videoTerm)
       if (parsed.audioTerm) chips.push(parsed.audioTerm)
     }
-    if (localFolder.hasEmbeddedSubtitles) chips.push('Embedded Subtitles')
-    if ((localFolder.hasExtSubCount ?? 0) > 0) chips.push('External Subs')
-    if ((localFolder.hasDubtitlesCount ?? 0) > 0) chips.push('Dubtitles')
     return chips
   }, [localFolder])
+
+  // Expanded tags from AniList (deduplicated against official genres and ordered
+  // non-spoiler first by rank, spoiler tags last so they can stay blurred).
+  const overviewTags = useMemo(() => {
+    const genreSet = new Set(hero.genres.map((g) => g.toLowerCase()))
+    const seen = new Set<string>()
+    const deduped = (hero.tagDetails || []).filter((t) => {
+      const lower = t.name.toLowerCase()
+      if (!lower || lower.includes('hentai') || genreSet.has(lower) || seen.has(lower)) return false
+      seen.add(lower)
+      return true
+    })
+    const highRank = deduped.filter((t) => t.rank == null || t.rank >= 55)
+    const pool = highRank.length >= 4 ? highRank : deduped
+    return [...pool].sort((a, b) => {
+      if (a.isSpoiler !== b.isSpoiler) return a.isSpoiler ? 1 : -1
+      return (b.rank ?? -1) - (a.rank ?? -1)
+    })
+  }, [hero.genres, hero.tagDetails])
 
   // List status + score: initialized from the user's library entry.
   const currentEntry =
@@ -1715,7 +1814,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
 
         <div className="relative z-10 flex w-full flex-col gap-6 px-6 pb-12 pt-8 sm:flex-row sm:items-stretch 2xl:px-8 2xl:pb-14 2xl:pt-10">
           {/* Poster and personal list controls share one aligned left column. */}
-          <div className="flex w-[180px] shrink-0 flex-col justify-between sm:w-[220px] md:w-[240px] 2xl:w-[260px]">
+          <div className="flex w-[180px] shrink-0 flex-col justify-start sm:w-[220px] md:w-[240px] 2xl:w-[260px]">
             <div className="w-full shrink-0 overflow-hidden rounded-xl border bg-zinc-900 shadow-2xl" style={{ aspectRatio: posterAspectRatio, borderColor: `hsla(${themeHue}, 70%, 70%, .48)`, boxShadow: `0 18px 55px hsla(${themeHue}, 75%, 35%, .24)` }}>
               {showPoster ? (
                 <img
@@ -1914,7 +2013,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                 base keeps it legible over bright artwork, the border/text
                 pick up the per-title accent so it feels native to the banner. */}
             <p
-              className="mb-3 inline-flex self-start items-center rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.08em]"
+              className="mb-2 inline-flex self-start items-center rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.08em]"
               style={{
                 background: 'rgba(12, 8, 18, 0.72)',
                 backdropFilter: 'blur(12px)',
@@ -1926,7 +2025,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               Anime overview
             </p>
             {/* Aesthetic click-to-copy main title and per-language alternative chips */}
-            <h1 className="text-4xl font-black leading-tight tracking-tight text-white md:text-5xl [text-shadow:0_2px_16px_rgba(0,0,0,0.65)]">
+            <h1 className="max-w-3xl break-words text-3xl font-black leading-tight tracking-tight text-white sm:text-4xl md:text-5xl [text-shadow:0_2px_16px_rgba(0,0,0,0.65)]">
               <button
                 type="button"
                 onClick={() => handleCopyTitle(hero.title, 'Title')}
@@ -1948,7 +2047,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               </button>
             </h1>
             {hero.secondaryTitles.length > 0 && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-y-1 text-xs font-medium">
+              <div className="mt-1.5 flex max-w-2xl flex-wrap items-center gap-y-1 text-xs font-medium">
                 {hero.secondaryTitles.map((altTitle, index) => {
                   const isCopied = copiedTitleText === altTitle
                   return (
@@ -1996,7 +2095,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
             )}
 
             {/* Meta chips */}
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <div className="mt-2.5 flex max-w-2xl flex-wrap items-center gap-1.5">
               {hero.averageScore != null && hero.averageScore > 0 && (
                 <MetaChip>
                   <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
@@ -2021,29 +2120,32 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               {hero.idMal != null && (
                 <MetaChip
                   title={ageRating === 'NR' ? 'No age rating in the local database' : `MyAnimeList age rating: ${ageRating}`}
-                  className={ageRating === 'NR'
-                    ? 'border-zinc-300/20 bg-zinc-950/80 text-zinc-200'
-                    : ['R-17+', 'R+', 'Rx'].includes(ageRating)
-                      ? 'border-amber-300/30 bg-amber-950/80 text-amber-100'
-                      : 'border-teal-300/25 bg-teal-950/80 text-teal-100'}
                 >
+                  <span className={`kchip-dot ${
+                    ageRating === 'NR'
+                      ? 'text-zinc-400'
+                      : ['R-17+', 'R+', 'Rx'].includes(ageRating)
+                        ? 'text-amber-300'
+                        : 'text-teal-300'
+                  }`} />
                   <span>{ageRating}</span>
                 </MetaChip>
               )}
               {!isFeatureFilm && !isSingleEpisodeEntry && releasedEpisodeCount != null && (hero.status === 'RELEASING' || hero.status === 'NOT_YET_RELEASED') && (
                 <MetaChip title="Episodes aired so far">
-                  <span>{releasedEpisodeCount}{episodeTotal > 0 ? `/${episodeTotal}` : ''} aired</span>
+                  <span className="tabular-nums">{releasedEpisodeCount}{episodeTotal > 0 ? `/${episodeTotal}` : ''} aired</span>
                 </MetaChip>
               )}
               {hero.status && (
-                <MetaChip className={statusChipClass(hero.status)}>
+                <MetaChip>
+                  <span className={`kchip-dot ${statusDotClass(hero.status)}`} />
                   <span>{hero.status === 'RELEASING' ? 'ONGOING' : hero.status.replace(/_/g, ' ')}</span>
                 </MetaChip>
               )}
               {localFolder?.hasDubAudio ? (
                 <MetaChip
                   title="Dubbed audio track detected in your local files"
-                  className="border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                  className="text-emerald-200"
                 >
                   <Volume2 className="h-3 w-3 text-emerald-300" />
                   <span>Dub Ready</span>
@@ -2051,7 +2153,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               ) : dubCheckLoading ? (
                 <MetaChip
                   title="Checking whether a dubbed release is available"
-                  className="border-white/10 bg-white/[0.04] text-zinc-400"
+                  className="text-zinc-400"
                 >
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-400" />
                   <span>Checking Dub…</span>
@@ -2063,7 +2165,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       ? `Dub found in ${dubCheck.matchingReleasesCount} of ${dubCheck.totalReleasesCount} release(s)`
                       : `${dubCheck.targetLanguageLabel} voice cast confirmed on AniList`
                   }
-                  className="border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                  className="text-emerald-200"
                 >
                   <Volume2 className="h-3 w-3 text-emerald-300" />
                   <span>{dubCheck.targetLanguage === 'en' ? 'Dub Available' : `${dubCheck.targetLanguage.toUpperCase()} Dub Available`}</span>
@@ -2075,7 +2177,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       ? `Checked ${dubCheck.totalReleasesCount} release(s) — no ${dubCheck.targetLanguageLabel} dub found`
                       : `No ${dubCheck.targetLanguageLabel} dub voice cast found on AniList`
                   }
-                  className="border-amber-500/25 bg-amber-500/10 text-amber-200/90"
+                  className="text-amber-200/90"
                 >
                   <Volume2 className="h-3 w-3 text-amber-300/80" />
                   <span>{dubCheck.targetLanguage === 'en' ? 'No Dub · Sub Only' : `No ${dubCheck.targetLanguage.toUpperCase()} Dub`}</span>
@@ -2084,54 +2186,178 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
             </div>
 
             {(() => {
-              const hasBadges = badgeState && (
-                badgeState.isDownloading ||
-                badgeState.isOnPc ||
-                badgeState.isWatched ||
-                (badgeState.releaseBadges && badgeState.releaseBadges.length > 0)
+              const rawReleaseBadges = Array.from(new Set(badgeState?.releaseBadges || []))
+              const hasDubSub = rawReleaseBadges.includes('Dub Sub')
+              const hasPlainSub = rawReleaseBadges.includes('Sub')
+              const primarySubBadge =
+                rawReleaseBadges.find((b) => b === 'AI Sub') ??
+                (hasDubSub ? 'Dub Sub' : undefined) ??
+                rawReleaseBadges.find((b) => b === 'Ext Sub') ??
+                (hasPlainSub ? 'Sub' : undefined) ??
+                rawReleaseBadges.find((b) => b !== 'Movie')
+              const subDot =
+                primarySubBadge === 'AI Sub'
+                  ? 'text-indigo-300'
+                  : primarySubBadge === 'Dub Sub'
+                    ? 'text-fuchsia-300'
+                    : primarySubBadge === 'Ext Sub'
+                      ? 'text-sky-300'
+                      : 'text-emerald-300'
+              const isComplete = Boolean(
+                badgeState?.isOnPc &&
+                badgeState.downloadedEpisodes > 0 &&
+                badgeState.downloadedEpisodes >= badgeState.totalEpisodes &&
+                badgeState.totalEpisodes > 0
               )
-              if (!hasBadges && techChips.length === 0) return null
+              const hasRow = Boolean(
+                badgeState?.isDownloading ||
+                badgeState?.isOnPc ||
+                badgeState?.isWatched ||
+                primarySubBadge ||
+                techChips.length > 0
+              )
+              if (!hasRow) return null
               return (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {hasBadges && <StatusBadges state={badgeState} />}
-                  {techChips.map((chip) => (
-                    <span
-                      key={chip}
-                      className="rounded border border-white/10 bg-black/35 px-2 py-0.5 font-mono text-[9px] font-semibold text-zinc-300/90 backdrop-blur-sm"
+                <div className="mt-1.5 flex max-w-2xl flex-wrap items-center gap-1.5">
+                  {badgeState?.isDownloading && (
+                    <MetaChip title="Downloading to this PC" className="animate-pulse text-rose-200">
+                      <ArrowDownToLine className="h-3 w-3 text-rose-300" />
+                      <span className="tabular-nums">{Math.round(badgeState.downloadProgress ?? 0)}%</span>
+                    </MetaChip>
+                  )}
+                  {badgeState?.isOnPc && (
+                    <MetaChip
+                      title={isComplete ? 'Fully downloaded on this PC' : 'On this PC'}
+                      className={isComplete ? 'text-emerald-200' : 'text-zinc-200'}
                     >
-                      {chip}
-                    </span>
-                  ))}
+                      <HardDrive className={`h-3 w-3 ${isComplete ? 'text-emerald-300' : 'text-zinc-400'}`} />
+                      <span className="tabular-nums">{badgeState.downloadedEpisodes}/{badgeState.totalEpisodes}</span>
+                    </MetaChip>
+                  )}
+                  {badgeState?.isWatched && (
+                    <MetaChip title="Watched" className="text-emerald-200">
+                      <Check className="h-3 w-3 text-emerald-300" />
+                      <span>Watched</span>
+                    </MetaChip>
+                  )}
+                  {primarySubBadge && (
+                    <MetaChip
+                      title={hasDubSub && hasPlainSub ? 'Dubtitles + Subtitles' : primarySubBadge}
+                    >
+                      <span className={`kchip-dot ${subDot}`} />
+                      <span>{primarySubBadge}</span>
+                    </MetaChip>
+                  )}
+                  {techChips.length > 0 && (
+                    <MetaChip title="Local release media info" className="text-zinc-300">
+                      {techChips.map((chip, idx) => (
+                        <React.Fragment key={chip}>
+                          {idx > 0 && <span className="kchip-sep" />}
+                          <span className="tabular-nums">{chip}</span>
+                        </React.Fragment>
+                      ))}
+                    </MetaChip>
+                  )}
                 </div>
               )
             })()}
 
-            {/* Genres */}
-            {hero.genres.length > 0 && (
-              <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                {hero.genres.map((genre) => (
-                  <button
-                    key={genre}
-                    type="button"
-                    title={`Explore ${genre} anime in Discover`}
-                    onClick={() => onSelectGenre?.(genre)}
-                    className="group/genre inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold text-zinc-200 transition-all duration-150 hover:scale-105 hover:border-rose-400 hover:bg-rose-500/20 hover:text-white cursor-pointer"
-                    style={{ borderColor: `hsla(${themeHue}, 72%, 68%, .24)`, backgroundColor: `hsla(${themeHue}, 72%, 58%, .10)` }}
-                  >
-                    <span>{genre}</span>
-                    <Compass className="h-3 w-3 opacity-60 transition-transform group-hover/genre:scale-110 group-hover/genre:opacity-100 text-rose-300" />
-                  </button>
-                ))}
-              </div>
-            )}
+            {/* Genres & Tags */}
+            {(hero.genres.length > 0 || overviewTags.length > 0) && (() => {
+              const DEFAULT_VISIBLE_TAGS = 6
+              const visibleTags = showAllTags ? overviewTags : overviewTags.slice(0, DEFAULT_VISIBLE_TAGS)
+              const hiddenCount = Math.max(0, overviewTags.length - DEFAULT_VISIBLE_TAGS)
+              return (
+                <>
+                  {hero.genres.length > 0 && (
+                    <div className="mt-2.5 flex max-w-2xl flex-wrap items-center gap-1.5">
+                      {hero.genres.map((genre) => (
+                        <button
+                          key={`genre-${genre}`}
+                          type="button"
+                          title={`Explore ${genre} anime in Discover`}
+                          onClick={() => onSelectGenre?.(genre)}
+                          className="group/genre inline-flex max-w-full items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0e0914]/75 px-3 py-1 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold text-zinc-100 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.25)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white cursor-pointer"
+                          style={{ borderColor: `hsla(${themeHue}, 72%, 68%, .28)`, backgroundColor: `hsla(${themeHue}, 65%, 24%, .32)` }}
+                        >
+                          <span className="truncate">{genre}</span>
+                          <Compass className="h-3 w-3 shrink-0 opacity-60 transition-transform group-hover/genre:scale-110 group-hover/genre:opacity-100 text-rose-300" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {overviewTags.length > 0 && (
+                    <div className={`${hero.genres.length > 0 ? 'mt-1.5' : 'mt-2.5'} flex max-w-2xl flex-wrap items-center gap-1.5`}>
+                      {visibleTags.map((tag) => {
+                        if (tag.isSpoiler) {
+                          const isRevealed = revealedSpoilers.has(tag.name)
+                          return (
+                            <button
+                              key={`tag-${tag.name}`}
+                              type="button"
+                              title={!isRevealed ? 'Spoiler tag — hover to peek or click to reveal' : `Explore ${tag.name} in Discover`}
+                              onClick={() => {
+                                if (!isRevealed) {
+                                  setRevealedSpoilers((prev) => {
+                                    const next = new Set(prev)
+                                    next.add(tag.name)
+                                    return next
+                                  })
+                                  return
+                                }
+                                onSelectGenre?.(tag.name)
+                              }}
+                              className="group/spoiler inline-flex max-w-full items-center gap-1.5 rounded-full border border-rose-400/22 bg-[#190e18]/78 px-2.5 py-0.5 font-['Space_Grotesk','Inter',sans-serif] text-[10.5px] font-medium text-zinc-200 backdrop-blur-md transition-all duration-150 hover:border-rose-400/50 hover:bg-rose-500/18 hover:text-white cursor-pointer"
+                            >
+                              {!isRevealed && (
+                                <EyeOff className="h-3 w-3 shrink-0 text-rose-300/75 transition-opacity duration-200 group-hover/spoiler:opacity-35" />
+                              )}
+                              <span
+                                className={
+                                  isRevealed
+                                    ? 'truncate transition-[filter,opacity] duration-200'
+                                    : 'truncate blur-[5px] opacity-80 select-none transition-[filter,opacity] duration-200 group-hover/spoiler:blur-0 group-hover/spoiler:opacity-100'
+                                }
+                              >
+                                {tag.name}
+                              </span>
+                            </button>
+                          )
+                        }
+                        return (
+                          <button
+                            key={`tag-${tag.name}`}
+                            type="button"
+                            title={tag.category ? `${tag.category} · Explore ${tag.name} in Discover` : `Explore ${tag.name} in Discover`}
+                            onClick={() => onSelectGenre?.(tag.name)}
+                            className="group/tag inline-flex max-w-full items-center gap-1 rounded-full border border-white/[0.09] bg-[#120c1a]/70 px-2.5 py-0.5 font-['Space_Grotesk','Inter',sans-serif] text-[10.5px] font-medium text-zinc-300 backdrop-blur-md transition-all duration-150 hover:border-rose-400/45 hover:bg-rose-500/15 hover:text-white cursor-pointer"
+                          >
+                            <span className="truncate">{tag.name}</span>
+                          </button>
+                        )
+                      })}
+                      {hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllTags((v) => !v)}
+                          className="inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 font-['Space_Grotesk','Inter',sans-serif] text-[10.5px] font-semibold text-zinc-400 backdrop-blur-md transition hover:border-white/20 hover:bg-white/[0.08] hover:text-zinc-100 cursor-pointer"
+                        >
+                          {showAllTags ? 'Show less' : `+${hiddenCount} more`}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )
+            })()}
 
             {hero.description && (
-              <div className="mt-4 max-w-2xl rounded-2xl border border-white/[0.08] bg-[#0a070f]/68 px-4 py-3 shadow-lg shadow-black/20 backdrop-blur-xl">
-                {/* Keep line-clamp-4 un-padded on <p> itself: putting py-* on a
+              <div className="mt-3 max-w-2xl rounded-2xl border border-white/[0.08] bg-[#0a070f]/68 px-4 py-2.5 shadow-lg shadow-black/20 backdrop-blur-xl">
+                {/* Keep line-clamp-3 un-padded on <p> itself: putting py-* on a
                     -webkit-box line-clamped element slices the last visible line inside padding. */}
                 <p
                   ref={descriptionRef}
-                  className="line-clamp-4 text-[13px] leading-relaxed text-zinc-100/95"
+                  className="line-clamp-3 text-[13px] leading-relaxed text-zinc-100/95"
                 >
                   {hero.description}
                 </p>
@@ -2139,7 +2365,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setDescriptionReaderOpen(true)}
-                    className="mt-2 inline-flex items-center gap-1 rounded-md text-[11px] font-semibold text-rose-300/90 transition-colors hover:text-rose-200 focus:outline-none focus:ring-2 focus:ring-white/30"
+                    className="mt-1.5 inline-flex items-center gap-1 rounded-md text-[11px] font-semibold text-rose-300/90 transition-colors hover:text-rose-200 focus:outline-none focus:ring-2 focus:ring-white/30"
                   >
                     Read full description <span aria-hidden="true">↗</span>
                   </button>
@@ -2148,7 +2374,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
             )}
 
             {/* Actions row */}
-            <div className="mt-6 flex flex-wrap items-center gap-3 sm:mt-auto sm:pt-6">
+            <div className="mt-4 flex flex-wrap items-center gap-2.5 sm:mt-auto sm:pt-4">
               <button
                 type="button"
                 onClick={handlePlayResume}
@@ -2413,7 +2639,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
         ref={episodesSectionRef}
         className="relative z-10 w-full scroll-mt-4 px-6 pb-16 2xl:px-8"
       >
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 className="text-xl font-black text-white">{isFeatureFilm ? 'Movie' : 'Episodes'}</h2>
             <p className="mt-1 text-xs text-zinc-500">
@@ -2422,11 +2648,134 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                 : <>{downloadedCount} downloaded{downloadingCount ? ` · ${downloadingCount} downloading` : ''}{releasedEpisodeCount != null ? ` · ${releasedEpisodeCount} aired` : ''}{` · ${Math.max(0, mergedRows.length - downloadedCount - downloadingCount)} not downloaded`}</>}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {mergedRows.length > 12 && (
+              <form onSubmit={handleSearchSubmit} className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500" />
+                <input
+                  type="text"
+                  value={episodeSearchQuery}
+                  onChange={(e) => setEpisodeSearchQuery(e.target.value)}
+                  placeholder="Episode # or title…"
+                  title="Filter by episode number or title (press Enter on a number to jump to its range)"
+                  className="h-8 w-48 rounded-xl border border-white/[0.09] bg-[#0e0914]/80 pl-8 pr-7 font-['Space_Grotesk','Inter',sans-serif] text-xs font-medium text-zinc-100 placeholder:text-zinc-500 outline-none backdrop-blur-md transition focus:border-rose-400/45 sm:w-56"
+                />
+                {episodeSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setEpisodeSearchQuery('')}
+                    aria-label="Clear episode filter"
+                    className="absolute right-2 flex h-4 w-4 items-center justify-center rounded-full text-zinc-500 transition hover:text-zinc-200"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </form>
+            )}
             {queuedEpisodeSet.size > 0 && <span className="rounded-full border border-cyan-300/20 bg-cyan-300/10 px-3 py-1 text-xs font-semibold text-cyan-200">{queuedEpisodeSet.size} in queue</span>}
-            {mergedRows.length > 0 && <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-zinc-400">{isFeatureFilm ? '1 movie' : `${mergedRows.length} episodes`}</span>}
+            {mergedRows.length > 0 && <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-zinc-400 tabular-nums">{isFeatureFilm ? '1 movie' : `${mergedRows.length} episodes`}</span>}
           </div>
         </div>
+
+        {trimmedEpQuery ? (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0c0812]/75 px-3.5 py-2 text-xs text-zinc-400 backdrop-blur-md">
+            <span>
+              {visibleEpisodeRows.length === 0
+                ? `No episodes matching "${episodeSearchQuery.trim()}"`
+                : `Showing ${visibleEpisodeRows.length} match${visibleEpisodeRows.length === 1 ? '' : 'es'} for "${episodeSearchQuery.trim()}"`}
+            </span>
+            <button
+              type="button"
+              onClick={() => setEpisodeSearchQuery('')}
+              className="font-semibold text-rose-300 transition hover:text-rose-200"
+            >
+              Clear filter
+            </button>
+          </div>
+        ) : episodePageCount > 1 ? (
+          macroGroups.length > 0 ? (
+            <div className="mb-4 flex flex-col gap-2 rounded-2xl border border-white/[0.08] bg-[#0c0812]/82 p-2.5 shadow-lg shadow-black/20 backdrop-blur-md">
+              <div className="flex flex-wrap items-center gap-1">
+                {macroGroups.map((group) => {
+                  const isActiveGroup = group.index === activeMacroIndex
+                  return (
+                    <button
+                      key={`macro-${group.index}`}
+                      type="button"
+                      onClick={() => setEpisodePage(group.startPage)}
+                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold tabular-nums transition ${
+                        isActiveGroup
+                          ? 'border border-rose-400/35 bg-[linear-gradient(135deg,rgba(255,30,109,0.22)_0%,rgba(163,18,70,0.32)_100%)] text-white shadow-[0_2px_10px_rgba(255,30,109,0.18)]'
+                          : 'border border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+                      }`}
+                    >
+                      {group.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="h-px bg-white/[0.06]" />
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="px-2 font-['Space_Grotesk','Inter',sans-serif] text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-500 select-none">
+                  EP
+                </span>
+                {activeSubRanges.map((range) => {
+                  const isActive = range.page === safeEpisodePage
+                  return (
+                    <button
+                      key={`top-sub-${range.page}`}
+                      type="button"
+                      onClick={() => setEpisodePage(range.page)}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold tabular-nums transition ${
+                        isActive
+                          ? 'border border-rose-400/40 bg-[linear-gradient(135deg,rgba(255,30,109,0.28)_0%,rgba(163,18,70,0.38)_100%)] text-white shadow-[0_2px_12px_rgba(255,30,109,0.22)]'
+                          : 'border border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+                      }`}
+                    >
+                      {range.label}
+                    </button>
+                  )
+                })}
+                {safeEpisodePage < episodePageCount && (
+                  <button
+                    type="button"
+                    onClick={() => setEpisodePage(episodePageCount)}
+                    className="ml-auto inline-flex h-7 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold text-zinc-300 transition hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-white"
+                  >
+                    Latest →
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="mb-4 flex">
+              <div className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0c0812]/82 p-1 shadow-lg shadow-black/20 backdrop-blur-md">
+                <span className="px-2 font-['Space_Grotesk','Inter',sans-serif] text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-500 select-none">
+                  EP
+                </span>
+                {episodeRanges.map((range) => {
+                  const isActive = range.page === safeEpisodePage
+                  return (
+                    <button
+                      key={`top-range-${range.page}`}
+                      type="button"
+                      onClick={() => setEpisodePage(range.page)}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold tabular-nums transition ${
+                        isActive
+                          ? 'border border-rose-400/40 bg-[linear-gradient(135deg,rgba(255,30,109,0.28)_0%,rgba(163,18,70,0.38)_100%)] text-white shadow-[0_2px_12px_rgba(255,30,109,0.22)]'
+                          : 'border border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+                      }`}
+                    >
+                      {range.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        ) : null}
 
         {mergedRows.length === 0 ? (
           <p className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-4 py-10 text-center text-sm text-zinc-500">
@@ -2501,33 +2850,64 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               })}
             </div>
 
-            {episodePageCount > 1 && (
-              <div className="mt-5 flex items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    scrollEpisodesOnPageChange.current = true
-                    setEpisodePage((page) => Math.max(1, safeEpisodePage - 1))
-                  }}
-                  disabled={safeEpisodePage <= 1}
-                  className="rounded-lg border border-zinc-700/60 bg-zinc-800/80 px-3 py-1.5 text-xs font-semibold text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-zinc-800/80 disabled:hover:text-zinc-300"
-                >
-                  ← Previous
-                </button>
-                <span className="text-xs text-zinc-500">Page {safeEpisodePage} of {episodePageCount}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    scrollEpisodesOnPageChange.current = true
-                    setEpisodePage((page) => Math.min(episodePageCount, safeEpisodePage + 1))
-                  }}
-                  disabled={safeEpisodePage >= episodePageCount}
-                  className="rounded-lg border border-zinc-700/60 bg-zinc-800/80 px-3 py-1.5 text-xs font-semibold text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-zinc-800/80 disabled:hover:text-zinc-300"
-                >
-                  Next →
-                </button>
-              </div>
-            )}
+            {!trimmedEpQuery && episodePageCount > 1 && (() => {
+              const goToPage = (target: number) => {
+                scrollEpisodesOnPageChange.current = true
+                setEpisodePage(Math.min(episodePageCount, Math.max(1, target)))
+              }
+              const prevRange = safeEpisodePage > 1 ? episodeRanges[safeEpisodePage - 2] : null
+              const nextRange = safeEpisodePage < episodePageCount ? episodeRanges[safeEpisodePage] : null
+              return (
+                <div className="mt-6 flex justify-center">
+                  <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/[0.08] bg-[#0c0812]/88 p-1.5 shadow-xl shadow-black/30 backdrop-blur-md">
+                    <button
+                      type="button"
+                      onClick={() => goToPage(safeEpisodePage - 1)}
+                      disabled={!prevRange}
+                      title={prevRange ? `Previous episodes (${prevRange.label})` : 'At first episodes'}
+                      className="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold text-zinc-300 tabular-nums transition hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      <span>{prevRange ? prevRange.label : 'Prev'}</span>
+                    </button>
+
+                    <span className="mx-0.5 h-4 w-px bg-white/[0.08]" />
+
+                    {activeSubRanges.map((range) => {
+                      const isActive = range.page === safeEpisodePage
+                      return (
+                        <button
+                          key={`bot-sub-${range.page}`}
+                          type="button"
+                          onClick={() => goToPage(range.page)}
+                          aria-current={isActive ? 'page' : undefined}
+                          className={`inline-flex h-8 items-center justify-center rounded-xl px-3 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold tabular-nums transition ${
+                            isActive
+                              ? 'border border-rose-400/40 bg-[linear-gradient(135deg,rgba(255,30,109,0.28)_0%,rgba(163,18,70,0.38)_100%)] text-white shadow-[0_2px_12px_rgba(255,30,109,0.22)]'
+                              : 'border border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+                          }`}
+                        >
+                          {range.label}
+                        </button>
+                      )
+                    })}
+
+                    <span className="mx-0.5 h-4 w-px bg-white/[0.08]" />
+
+                    <button
+                      type="button"
+                      onClick={() => goToPage(safeEpisodePage + 1)}
+                      disabled={!nextRange}
+                      title={nextRange ? `Next episodes (${nextRange.label})` : 'At latest episodes'}
+                      className="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold text-zinc-300 tabular-nums transition hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <span>{nextRange ? nextRange.label : 'Next'}</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )
+            })()}
           </>
         )}
       </section>

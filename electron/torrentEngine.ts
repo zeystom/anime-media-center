@@ -539,6 +539,7 @@ export async function initTorrentEngine(incoming: {
   persistDir: string
   appVersion?: string
   createClient?: () => TorrentClientLike
+  deferAutoStartMs?: number
 }): Promise<void> {
   if (!incoming || typeof incoming.getSettings !== 'function' || typeof incoming.onState !== 'function') {
     throw new Error('initTorrentEngine: getSettings and onState deps are required')
@@ -546,13 +547,29 @@ export async function initTorrentEngine(incoming: {
   deps = incoming
   const s = incoming.getSettings()
   if (!client && s.enableP2P === true && s.p2pConsentAcceptedAt) {
+    const delay = Math.max(0, Number(incoming.deferAutoStartMs) || 0)
+    if (delay > 0) {
+      log(`auto-start deferred by ${delay}ms`)
+      autoStartTimer = setTimeout(() => {
+        autoStartTimer = null
+        const cur = deps?.getSettings()
+        if (!client && cur?.enableP2P === true && cur.p2pConsentAcceptedAt) {
+          void engineSetEnabled(true).catch((err) => warn('auto-start failed:', errMsg(err)))
+        }
+      }, delay)
+      autoStartTimer.unref?.()
+      return
+    }
     log('auto-starting: P2P enabled and consent accepted')
     await engineSetEnabled(true).catch((err) => warn('auto-start failed:', errMsg(err)))
   }
 }
 
+let autoStartTimer: ReturnType<typeof setTimeout> | null = null
+
 export async function engineSetEnabled(wantEnabled: boolean): Promise<{ success: boolean; error?: string }> {
   if (!deps) return { success: false, error: 'Torrent engine is not initialized' }
+  if (autoStartTimer) { clearTimeout(autoStartTimer); autoStartTimer = null }
   const s = deps.getSettings()
   if (wantEnabled) {
     if (s.enableP2P !== true || !s.p2pConsentAcceptedAt) {
@@ -1893,6 +1910,11 @@ function onTorrentDone(job: InternalJob, torrent: TorrentLike): void {
 
 export async function engineAddDownload(params: { item: ReleaseSearchResult; title: string; anilistId?: number | null; episode?: number | null; season?: number | null; mediaFormat?: string | null; episodeCount?: number | null; mediaAliases?: string[]; franchiseSeasons?: Array<{ season: number; titles: string[] }>; targetFolder?: string; downloadRoot?: string }): Promise<{ success: boolean; error?: string; infoHash?: string }> {
   if (!deps) return { success: false, error: 'Torrent engine is not initialized' }
+  if (autoStartTimer) {
+    clearTimeout(autoStartTimer)
+    autoStartTimer = null
+    await engineSetEnabled(true).catch((err) => warn('auto-start failed:', errMsg(err)))
+  }
   const s = getSettings()
   if (!isEngineAllowed(s)) {
     return { success: false, error: 'P2P is disabled — enable P2P and accept the consent prompt in settings before downloading' }
@@ -2332,6 +2354,7 @@ export async function engineCancel(infoHash: string, removeFiles = false): Promi
 }
 
 export function engineShutdown(): void {
+  if (autoStartTimer) { clearTimeout(autoStartTimer); autoStartTimer = null }
   writePersistFileNow()
   if (client) {
     try {

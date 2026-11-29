@@ -64,25 +64,91 @@ const OFFICIAL_GENRES = [
   'Thriller',
 ] as const
 
-const POPULAR_THEMES = [
-  'Isekai',
+const DEMOGRAPHICS = [
   'Shounen',
   'Seinen',
   'Shoujo',
   'Josei',
+  'Kids',
+] as const
+
+const SETTING_TAGS = [
+  'Isekai',
   'Cyberpunk',
-  'School',
-  'Military',
-  'Historical',
-  'Super Power',
+  'Steampunk',
   'Space',
+  'Post-Apocalyptic',
+  'Dystopian',
+  'Urban Fantasy',
+  'Dark Fantasy',
+  'Historical',
+  'School',
+  'Work',
+  'Rural',
+  'Virtual World',
+  'Alternate Universe',
+  'Dungeon',
+  'Foreign',
+] as const
+
+const THEME_TAGS = [
+  'Military',
+  'Super Power',
   'Martial Arts',
+  'Magic',
+  'Swordplay',
+  'Mythology',
   'Vampire',
   'Demons',
-  'Parody',
+  'Youkai',
+  'Ghost',
+  'Aliens',
+  'Robots',
+  'Kaiju',
   'Survival',
+  'Battle Royale',
   'Time Manipulation',
-  'Post-Apocalyptic',
+  'Time Skip',
+  'Crime',
+  'Detective',
+  'Noir',
+  'Conspiracy',
+  'Politics',
+  'Revenge',
+  'Tragedy',
+  'Gore',
+  'Body Horror',
+  'Cosmic Horror',
+  'Parody',
+  'Satire',
+  'Slapstick',
+  'Cute Girls Doing Cute Things',
+  'Iyashikei',
+  'Coming of Age',
+  'Family Life',
+  'Food',
+  'Idol',
+  'Band',
+  'Otaku Culture',
+  'Video Games',
+  'Gambling',
+  'Samurai',
+  'Ninja',
+  'Pirates',
+  'Mafia',
+  'Assassins',
+  'Espionage',
+  'Delinquents',
+  'Love Triangle',
+  'Harem',
+  'Reverse Harem',
+  "Boys' Love",
+  "Girls' Love",
+  'Gender Bending',
+  'Reincarnation',
+  'Philosophy',
+  'Surreal Comedy',
+  'Meta',
 ] as const
 const FORMATS = [
   { value: 'TV', label: 'TV' },
@@ -264,10 +330,22 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
     return OFFICIAL_GENRES.filter((g) => g.toLowerCase().includes(q))
   }, [genreSearch])
 
+  const filteredDemographics = useMemo(() => {
+    const q = genreSearch.trim().toLowerCase()
+    if (!q) return DEMOGRAPHICS
+    return DEMOGRAPHICS.filter((t) => t.toLowerCase().includes(q))
+  }, [genreSearch])
+
+  const filteredSettings = useMemo(() => {
+    const q = genreSearch.trim().toLowerCase()
+    if (!q) return SETTING_TAGS
+    return SETTING_TAGS.filter((t) => t.toLowerCase().includes(q))
+  }, [genreSearch])
+
   const filteredThemes = useMemo(() => {
     const q = genreSearch.trim().toLowerCase()
-    if (!q) return POPULAR_THEMES
-    return POPULAR_THEMES.filter((t) => t.toLowerCase().includes(q))
+    if (!q) return THEME_TAGS
+    return THEME_TAGS.filter((t) => t.toLowerCase().includes(q))
   }, [genreSearch])
 
   useEffect(() => {
@@ -576,7 +654,7 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
                     )}
                   </div>
 
-                  <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
+                  <div className="max-h-80 overflow-y-auto space-y-3 pr-1">
                     {/* Official Genres */}
                     {filteredOfficialGenres.length > 0 && (
                       <div>
@@ -606,11 +684,69 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
                       </div>
                     )}
 
-                    {/* Popular Themes & Tags */}
+                    {/* Demographics */}
+                    {filteredDemographics.length > 0 && (
+                      <div>
+                        <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                          Demographics ({filteredDemographics.length})
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {filteredDemographics.map((t) => {
+                            const isSelected = selectedGenres.includes(t)
+                            return (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => toggleGenre(t)}
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                                  isSelected
+                                    ? 'bg-violet-600 text-white shadow-md shadow-violet-950/40'
+                                    : 'bg-white/[0.05] text-zinc-300 hover:bg-white/[0.1] hover:text-white'
+                                }`}
+                              >
+                                {isSelected && <Check className="h-3 w-3" />}
+                                <span>{t}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Settings & Worlds */}
+                    {filteredSettings.length > 0 && (
+                      <div>
+                        <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                          Settings & Worlds ({filteredSettings.length})
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {filteredSettings.map((t) => {
+                            const isSelected = selectedGenres.includes(t)
+                            return (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => toggleGenre(t)}
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                                  isSelected
+                                    ? 'bg-violet-600 text-white shadow-md shadow-violet-950/40'
+                                    : 'bg-white/[0.05] text-zinc-300 hover:bg-white/[0.1] hover:text-white'
+                                }`}
+                              >
+                                {isSelected && <Check className="h-3 w-3" />}
+                                <span>{t}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Themes & Subgenres */}
                     {filteredThemes.length > 0 && (
                       <div>
                         <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                          Themes & Demographics ({filteredThemes.length})
+                          Themes & Subgenres ({filteredThemes.length})
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {filteredThemes.map((t) => {
@@ -635,7 +771,7 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
                       </div>
                     )}
 
-                    {filteredOfficialGenres.length === 0 && filteredThemes.length === 0 && (
+                    {filteredOfficialGenres.length === 0 && filteredDemographics.length === 0 && filteredSettings.length === 0 && filteredThemes.length === 0 && (
                       <div className="py-6 text-center text-xs text-zinc-500">
                         No genres or themes match &ldquo;{genreSearch}&rdquo;
                       </div>

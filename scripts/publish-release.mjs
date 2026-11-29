@@ -38,16 +38,17 @@ if (!token) {
   process.exit(1);
 }
 
-const RELEASE_BODY = `## Kaiko ${VERSION} — Hover Preview Cards, Trailers, Pre-Download Dub Checks, Taskbar Progress & Windows Alerts
+const RELEASE_BODY = `## Kaiko ${VERSION} — Glass UI Redesign, Cold-Start Speedups, Spoiler-Blurred Tags & Episode Range Navigator
 
 ### What's New
-- **Hayase-Style Hover Preview Cards:** Hovering over cards across **Home**, **Discover**, and **Library** expands a sleek preview card with a preloaded 16:9 banner fade-in, smooth GPU open/close animation, native wheel scrolling + auto-open under a stationary cursor, whole-card click-to-open navigation, metadata & synopsis, and instant **Watch / View Anime**, **Watch Trailer**, **Favourite**, **Follow**, and **Save to Plan to Watch** actions.
-- **Watch Trailer Modal (YouTube Embed + Multi-Source Fallback):** Added \`Watch Trailer\` buttons across hover cards, anime overview, and hero banners, playing trailers via a safe local embed wrapper with automatic **AniList → Jikan (MAL) → Kitsu** lookup.
-- **Pre-Download Dub Check & Badges:** Checks release indexers and AniList voice actor metadata before downloading, displaying \`Dub Available\` / \`No Dub · Sub Only\` / \`Dub Ready\` / \`DUB\` badges plus a \`Dub Only\` filter in the Release Picker.
-- **Windows Taskbar Progress Bar:** Live browser-style progress indicator on the Kaiko taskbar icon combining active torrent downloads and Faster-Whisper subtitle generation.
-- **Windows Background Notifications:** Native Windows toast alerts when the app is minimized or unfocused for finished downloads and subtitle batches, with click-to-restore navigation.
-- **Flexible Torrent Controls & Live Speed Limits:** Added download/upload speed presets and custom \`MB/s\` limits applied live, \`1–6\` concurrent download slots, extended seeding timers, default download folder selection, and a quick \`Limits\` shortcut on the Downloads tab.
-- **Downloads & Storage Bugfixes:** Fixed x2 size and x2 episode counting caused by \`.anime-center-staging\` and hardlinks, fixed completion refresh & seeding duplicate-file bugs (\`Movie (2).mkv\`), improved seeding cleanup & error visibility, and deduplicated duplicate episode variants inside season packs.
+- **Redesigned Startup Splash Screen & Seamless Reveal:** Wave-inspired animated Kaiko splash (\`index.html\`, \`bootstrap.ts\`, \`StartupReveal.tsx\`) with smooth zero-frame GPU motion, unified window controls, and no initial white flash or reload flicker.
+- **Cold-Start Performance Optimizations (First 10–15s):** Stale-while-revalidate catalog caching with async compact disk writes; lazy below-the-fold Home rails via \`IntersectionObserver\` + \`content-visibility: auto\`; staggered background startup jobs (P2P engine, Fribb index, updater, age-ratings refresh, cache cleanup); parallel startup hydration and lazy-loaded age-ratings chunk.
+- **Unified Kaiko Glass UI Redesign:**
+  - **Home Hero & Recently Watched:** Cleaned up hero banner (removed redundant \`Up Next\` pill and \`Watch Trailer\` button, refined \`Space Grotesk\` typography and sleek 4px progress bar), moved Recently Watched badges cleanly to the bottom corners with category-aware labels (\`OVA\`, \`OAD\`, \`ONA\`, \`Movie\`, \`Special\`, \`Recap\`, \`PV\`, \`NCOP\`, \`NCED\`), fixed hover top-edge clipping, and auto-updated cached episode titles.
+  - **Library:** Consolidated cluttered poster badges into one calm glass chip (\`Dub Sub | Dub\` / list status) and compact top-right status icons, moved rating & watch progress to the bottom line, and fixed hover preview card transition animations when switching directly between anime.
+  - **Anime Overview & Episode Cards:** Deduplicated & restyled meta/local/release chips into unified Kaiko glass pills, aligned hero layout so \`MY LIST\` and action buttons stay balanced on long descriptions/titles, redesigned compact episode cards with smart status kickers (\`UPCOMING\`, \`DOWNLOADED\`, \`WATCHED\`, \`NOT DOWNLOADED\`) when titles are missing, and added a 2-tier **Episode Range Navigator** (100-episode chapters + 20-episode sub-ranges + live episode \`# / title\` search) for long-running anime.
+- **Expanded Genres & Spoiler-Blurred Tags:** Added AniList tag metadata (\`isMediaSpoiler\`, \`isGeneralSpoiler\`, \`category\`, \`rank\`) to Anime Overview as a dedicated second row with hover-to-peek and click-to-reveal spoiler blur, plus expanded Discover's filter into structured **Demographics**, **Settings & Worlds**, and **Themes & Subgenres** groups (75+ tags).
+- **Episode Metadata, Skip Times & Player Fixes:** Added TVMaze episode metadata fallback & IntroDB skip-time support and fixed the player episode drawer shadow vignette when closed.
 
 ---
 ### Assets included

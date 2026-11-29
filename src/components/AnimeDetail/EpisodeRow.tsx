@@ -90,8 +90,10 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
     : null
 
   // "Episode 3 — Let Them Eat Cake" when a real title exists, a single
-  // "Episode 3" otherwise (no "Episode 3 — Episode 3" duplication).
-  const displayTitle = isFeatureFilm ? 'Full movie' : title && title.trim() ? `Episode ${number} — ${title}` : `Episode ${number}`
+  // "Episode 3" otherwise (no "Episode 3 — Episode 3" or "EP 12 / Episode 12" duplication).
+  const cleanTitle = title?.trim() || ''
+  const hasRealTitle = Boolean(cleanTitle && !/^(?:episode|ep\.?)\s*\d+$/i.test(cleanTitle))
+  const displayTitle = isFeatureFilm ? 'Full movie' : hasRealTitle ? `Episode ${number} — ${cleanTitle}` : `Episode ${number}`
 
   const airDateLabel = useMemo(() => {
     if (!airDate) return null
@@ -123,7 +125,7 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
           </div>
         )}
 
-        {watched && downloaded && <span title="Watched" className="absolute right-2.5 top-2.5 flex h-6 w-6 items-center justify-center rounded-full border border-emerald-200/30 bg-emerald-500 text-white shadow"><Check className="h-3.5 w-3.5" /></span>}
+        {watched && downloaded && <span title="Watched" className="kchip kchip-icon absolute right-2.5 top-2.5 z-10 !text-emerald-300"><Check className="h-3 w-3" strokeWidth={3} /></span>}
 
         {downloaded && !downloadActive && onPlay && (
           <button type="button" onClick={onPlay} title="Play episode" className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-0 transition hover:opacity-100 focus:opacity-100">
@@ -174,26 +176,25 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
         )}
 
         {playbackProgress && playbackProgress.currentTime > 0 && downloaded && !downloadActive && (
-          <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/60"><div className={`h-full ${playbackProgress.completed ? 'bg-emerald-400' : 'bg-rose-500'}`} style={{ width: `${watchedPercent}%` }} /></div>
+          <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-black/50"><div className={`h-full ${playbackProgress.completed ? 'bg-emerald-400' : 'bg-gradient-to-r from-rose-600 to-pink-300'}`} style={{ width: `${watchedPercent}%` }} /></div>
         )}
 
         {!isFeatureFilm && (playbackProgress?.currentTime || local?.duration || local?.hasWhisperSrt || local?.hasExternalSrt || local?.hasEmbeddedDubtitles || local?.hasEmbeddedSubtitles) && (
-          <div className="pointer-events-none absolute left-3 top-3 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-1.5">
-            {(local?.hasWhisperSrt || local?.hasEmbeddedDubtitles || local?.hasEmbeddedSubtitles || local?.hasExternalSrt) && (
-              <span className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-semibold shadow-sm backdrop-blur-md ${local.hasWhisperSrt ? 'border-indigo-400/30 bg-[#131224]/85 text-indigo-200' : local.hasEmbeddedDubtitles ? 'border-purple-200/25 bg-[#17121f]/85 text-purple-100' : 'border-emerald-200/25 bg-[#101b19]/85 text-emerald-100'}`}>
-                <Subtitles className="h-3 w-3" />
-                {local.hasWhisperSrt ? 'AI Sub' : local.hasEmbeddedDubtitles ? 'Dub Sub' : local.hasEmbeddedSubtitles ? 'Sub' : 'Ext Sub'}
-              </span>
-            )}
-            {playbackProgress?.currentTime ? (
-              <span className="truncate rounded-md border border-white/15 bg-black/75 px-1.5 py-1 font-mono text-[10px] font-medium text-white shadow-sm backdrop-blur-md">
-                {formatTime(playbackProgress.currentTime)} / {formatTime(playbackProgress.duration || local?.duration || 0)}
-              </span>
-            ) : local?.duration ? (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/15 bg-black/75 px-1.5 py-1 font-mono text-[10px] font-medium text-white shadow-sm backdrop-blur-md">
-                <Clock3 className="h-3 w-3" />{formatTime(local.duration)}
-              </span>
-            ) : null}
+          <div className="pointer-events-none absolute left-2.5 top-2.5 z-10 flex max-w-[calc(100%-3rem)]">
+            <span className="kchip">
+              {(local?.hasWhisperSrt || local?.hasEmbeddedDubtitles || local?.hasEmbeddedSubtitles || local?.hasExternalSrt) && (
+                <>
+                  <span className={`kchip-dot ${local.hasWhisperSrt ? 'text-indigo-300' : local.hasEmbeddedDubtitles ? 'text-fuchsia-300' : 'text-emerald-300'}`} />
+                  {local.hasWhisperSrt ? 'AI Sub' : local.hasEmbeddedDubtitles ? 'Dub Sub' : local.hasEmbeddedSubtitles ? 'Sub' : 'Ext Sub'}
+                  {(playbackProgress?.currentTime || local?.duration) ? <span className="kchip-sep" /> : null}
+                </>
+              )}
+              {playbackProgress?.currentTime ? (
+                <span className="kchip-num">{formatTime(playbackProgress.currentTime)} / {formatTime(playbackProgress.duration || local?.duration || 0)}</span>
+              ) : local?.duration ? (
+                <span className="kchip-num">{formatTime(local.duration)}</span>
+              ) : null}
+            </span>
           </div>
         )}
       </div>
@@ -236,22 +237,40 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
           </div>
         </div>
       ) : (
-        <div className="p-3">
-          <h3 className="line-clamp-2 min-h-5 text-xs font-semibold leading-tight text-zinc-100" title={displayTitle}>{displayTitle}</h3>
-          {relativeAir && (
-            <p className={`mt-1 truncate text-[10px] font-medium ${relativeAir.future ? 'text-cyan-200/80' : 'text-zinc-400'}`} title={airDateLabel || undefined}>
-              {relativeAir.future ? `Airs ${relativeAir.label}` : `Aired ${relativeAir.label}`}
-            </p>
-          )}
-          <div className="mt-2 flex min-h-5 items-center justify-between gap-2 text-[10px]">
-            <div className="flex min-w-0 items-center gap-1.5">
-              {watched ? <span className="inline-flex items-center gap-1 text-emerald-300"><CheckCircle2 className="h-3 w-3" />Watched</span> : local || downloaded ? <span className="text-zinc-400">Downloaded</span> : unaired && !relativeAir ? <span className="text-zinc-500" title={airDateLabel || undefined}>Airs soon</span> : remoteOnly ? <span className="text-zinc-500">Not downloaded</span> : null}
+        <div className="flex items-center gap-2 px-3 py-2">
+          <div className="min-w-0 flex-1">
+            <div className="ep-meta flex items-center gap-1.5 truncate">
+              {hasRealTitle ? (
+                <span className="ep-kicker !tracking-[0.12em]">EP {String(number).padStart(2, '0')}</span>
+              ) : unaired || relativeAir?.future ? (
+                <span className="ep-kicker !tracking-[0.12em] !text-cyan-300/90">UPCOMING</span>
+              ) : downloadActive ? (
+                <span className="ep-kicker !tracking-[0.12em]">DOWNLOADING</span>
+              ) : watched ? (
+                <span className="ep-kicker !tracking-[0.12em] !text-emerald-300">WATCHED</span>
+              ) : downloaded || local ? (
+                <span className="ep-kicker !tracking-[0.12em]">DOWNLOADED</span>
+              ) : remoteOnly ? (
+                <span className="ep-kicker !tracking-[0.12em] !text-zinc-400">NOT DOWNLOADED</span>
+              ) : (
+                <span className="ep-kicker !tracking-[0.12em]">EPISODE</span>
+              )}
+              {relativeAir && (
+                <span className={`truncate ${relativeAir.future ? '!text-cyan-200/80' : ''}`} title={airDateLabel || undefined}>
+                  · {relativeAir.future ? `Airs ${relativeAir.label}` : relativeAir.label}
+                </span>
+              )}
+              {!downloaded && !downloadActive && remoteOnly && !unaired && hasRealTitle && <span className="truncate opacity-60">· Not downloaded</span>}
+              {unaired && !relativeAir && <span className="truncate" title={airDateLabel || undefined}>· Airs soon</span>}
             </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {onWhisper && <button type="button" onClick={onWhisper} title="Generate subtitles" className="flex h-7 w-7 items-center justify-center rounded-full border border-indigo-400/25 text-indigo-200 transition hover:bg-indigo-400/15"><Wand2 className="h-3.5 w-3.5" /></button>}
-              {onDelete && <button type="button" onClick={onDelete} title="Delete downloaded episode" className="flex h-7 w-7 items-center justify-center rounded-full border border-rose-400/25 text-rose-300 transition hover:bg-rose-400/15"><Trash2 className="h-3.5 w-3.5" /></button>}
-            </div>
+            <h3 className="ep-title mt-0.5 truncate" title={displayTitle}>{hasRealTitle ? cleanTitle : `Episode ${number}`}</h3>
           </div>
+          {(onWhisper || onDelete) && (
+            <div className="flex shrink-0 items-center opacity-60 transition group-hover:opacity-100">
+              {onWhisper && <button type="button" onClick={onWhisper} title="Generate subtitles" className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-300 transition hover:bg-indigo-400/15 hover:text-indigo-200"><Wand2 className="h-3.5 w-3.5" /></button>}
+              {onDelete && <button type="button" onClick={onDelete} title="Delete downloaded episode" className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-300 transition hover:bg-rose-400/15 hover:text-rose-300"><Trash2 className="h-3.5 w-3.5" /></button>}
+            </div>
+          )}
         </div>
       )}
     </article>

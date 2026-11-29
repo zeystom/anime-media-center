@@ -123,6 +123,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   hoveredFolderOpenRef.current = hoveredFolderOpen;
   const hoveredFolderStateRef = useRef(hoveredFolderState);
   hoveredFolderStateRef.current = hoveredFolderState;
+  const [exitingFolderState, setExitingFolderState] = useState<typeof hoveredFolderState>(null);
+  const handleExitingFolderExited = useCallback(() => setExitingFolderState(null), []);
   const shelfGridRef = useRef<HTMLDivElement | null>(null);
   const folderEntryLookupRef = useRef(
     new Map<
@@ -228,6 +230,14 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       hoverOpenTimerRef.current = window.setTimeout(() => {
         hoverOpenTimerRef.current = null;
         if (!isScrollActive() && isPointerOverElement(anchorEl)) {
+          // Hand the previous preview to its own portal so it plays the exit
+          // animation while the new one plays its enter animation.
+          const previous = hoveredFolderStateRef.current;
+          if (previous && previous.folder.folderPath !== entry.folder.folderPath && hoveredFolderOpenRef.current) {
+            setExitingFolderState(previous);
+          } else {
+            setExitingFolderState((cur) => (cur?.folder.folderPath === entry.folder.folderPath ? null : cur));
+          }
           setHoveredFolderState({ ...entry, anchorEl });
           setHoveredFolderOpen(true);
         }
@@ -695,127 +705,87 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       {/* Vignette Gradients */}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/20 group-hover:via-black/25 transition-all pointer-events-none" />
 
-                      {/* Top Badges: Subtitle Status & Episode Count */}
-                      <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none z-10">
-                        {folder.collectionOnly ? (
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold backdrop-blur-md border ${
-                              userEntry?.status === 'watching'
-                                ? 'bg-emerald-600/90 text-white border-emerald-400/40 shadow-md'
-                                : userEntry?.status === 'planning'
-                                  ? 'bg-amber-600/90 text-white border-amber-400/40 shadow-md'
-                                  : userEntry?.status === 'completed'
-                                    ? 'bg-violet-600/90 text-white border-violet-400/40 shadow-md'
-                                    : userEntry?.status === 'paused'
-                                      ? 'bg-orange-600/90 text-white border-orange-400/40 shadow-md'
-                                      : userEntry?.status === 'dropped'
-                                        ? 'bg-rose-600/90 text-white border-rose-400/40 shadow-md'
-                                        : 'bg-zinc-800/90 text-zinc-300 border-zinc-700/60'
-                            }`}
-                          >
-                            {userEntry?.status ? userEntry.status.charAt(0).toUpperCase() + userEntry.status.slice(1) : 'Saved'}
-                          </span>
-                        ) : folder.isDownloading ? (
-                          <span
-                            title={folder.downloadProgress !== undefined ? `Downloading (${folder.downloadProgress}%)` : 'Downloading'}
-                            className="w-6 h-6 rounded-md bg-amber-500/95 text-white shadow-md border border-amber-400/40 backdrop-blur-md flex items-center justify-center"
-                          >
-                            <ArrowDownToLine className="w-3.5 h-3.5 animate-pulse" />
-                          </span>
-                        ) : folder.hasEmbeddedDubtitles ? (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-600/90 text-white backdrop-blur-md shadow-md border border-purple-400/30">
-                            Dub Sub
-                          </span>
-                        ) : (folder.hasWhisperCount ?? 0) > 0 ? (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-600/90 text-white backdrop-blur-md shadow-md border border-indigo-400/30">
-                            AI Sub
-                          </span>
-                        ) : (folder.hasExtSubCount ?? 0) > 0 ? (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-600/90 text-white backdrop-blur-md shadow-md border border-blue-400/30">
-                            Ext Sub
-                          </span>
-                        ) : folder.hasEmbeddedSubtitles || folder.hasSubtitlesCount > 0 ? (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-600/90 text-white backdrop-blur-md shadow-md border border-emerald-400/30">
-                            Sub
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-800/90 text-zinc-400 backdrop-blur-md border border-zinc-700/60">
-                            No Sub
-                          </span>
-                        )}
-                        {folder.collectionOnly ? (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-black/80 text-zinc-300 border border-white/15 backdrop-blur-md">
-                            NO FILES
-                          </span>
-                        ) : stat.finished ? (
-                          <span title="Fully watched" className="flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/95 text-white shadow-md border border-emerald-400/40 backdrop-blur-md">
-                            <CheckCircle2 className="w-3 h-3" /> Watched
-                          </span>
-                        ) : isFolderMovie(folder) ? (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-red-600/95 text-white shadow-md border border-red-400/40 backdrop-blur-md">
-                            MOVIE
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-black/80 text-zinc-200 border border-white/15 backdrop-blur-md">
-                            {folder.episodes.length} EPS
-                          </span>
-                        )}
-                      </div>
-
-                      {(isFavourite(folder) || isFollowed(folder) || folder.hasDubAudio) && (
-                        <div className="absolute left-2.5 top-10 z-10 flex flex-wrap gap-1.5 pointer-events-none">
-                          {folder.hasDubAudio && (
-                            <span title="Dubbed audio track available" className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold bg-emerald-600/90 text-white shadow-md border border-emerald-400/40 backdrop-blur">
-                              DUB
-                            </span>
-                          )}
-                          {isFavourite(folder) && <span title="Favourite" className="flex h-6 w-6 items-center justify-center rounded-md border border-rose-300/30 bg-rose-950/85 text-rose-100 shadow-md backdrop-blur"><Heart className="h-3.5 w-3.5 fill-current" /></span>}
-                          {isFollowed(folder) && <span title="Followed for new episode alerts" className="flex h-6 w-6 items-center justify-center rounded-md border border-emerald-300/30 bg-emerald-950/85 text-emerald-100 shadow-md backdrop-blur"><Bell className="h-3.5 w-3.5" /></span>}
-                        </div>
-                      )}
-
-                      {/* Bottom Text, Watch Progress & Score */}
-                      <div className="absolute bottom-0 left-0 right-0 p-3 pointer-events-none z-10 flex flex-col justify-end space-y-1.5">
-                        {(() => {
-                          if (!displayScore && !userEntry?.score) return null;
-                          return (
-                            <div className="flex">
-                              <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-amber-400 backdrop-blur-sm">
-                                <Star className="w-3 h-3 fill-amber-400" />
-                                <span>{displayScore ? (displayScore / 10).toFixed(1) : `${userEntry?.score}/10`}</span>
+                      {/* Top: one quiet chip on each side */}
+                      {(() => {
+                        const subLabel = folder.hasEmbeddedDubtitles ? 'Dub Sub'
+                          : (folder.hasWhisperCount ?? 0) > 0 ? 'AI Sub'
+                          : (folder.hasExtSubCount ?? 0) > 0 ? 'Ext Sub'
+                          : folder.hasEmbeddedSubtitles || folder.hasSubtitlesCount > 0 ? 'Sub'
+                          : null;
+                        const subDot = folder.hasEmbeddedDubtitles ? 'text-fuchsia-300'
+                          : (folder.hasWhisperCount ?? 0) > 0 ? 'text-indigo-300'
+                          : (folder.hasExtSubCount ?? 0) > 0 ? 'text-sky-300'
+                          : 'text-emerald-300';
+                        const statusDot: Record<string, string> = {
+                          watching: 'text-emerald-300', planning: 'text-amber-300', completed: 'text-violet-300', paused: 'text-orange-300', dropped: 'text-rose-400',
+                        };
+                        return (
+                          <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2 pointer-events-none z-10">
+                            {folder.collectionOnly ? (
+                              <span className="kchip">
+                                <span className={`kchip-dot ${statusDot[userEntry?.status || ''] || 'text-zinc-400'}`} />
+                                {userEntry?.status ? userEntry.status.charAt(0).toUpperCase() + userEntry.status.slice(1) : 'Saved'}
                               </span>
-                            </div>
-                          );
-                        })()}
+                            ) : folder.isDownloading ? (
+                              <span className="kchip !text-amber-200" title={folder.downloadProgress !== undefined ? `Downloading (${folder.downloadProgress}%)` : 'Downloading'}>
+                                <ArrowDownToLine className="w-3 h-3 animate-pulse" />
+                                {folder.downloadProgress !== undefined ? <span className="kchip-num">{folder.downloadProgress}%</span> : 'Downloading'}
+                              </span>
+                            ) : subLabel || folder.hasDubAudio ? (
+                              <span className="kchip">
+                                {subLabel && <><span className={`kchip-dot ${subDot}`} />{subLabel}</>}
+                                {subLabel && folder.hasDubAudio && <span className="kchip-sep" />}
+                                {folder.hasDubAudio && <span title="Dubbed audio track available">Dub</span>}
+                              </span>
+                            ) : <span />}
+                            {(isFavourite(folder) || isFollowed(folder) || stat.finished) && (
+                              <span className="kchip !gap-1.5 !px-1.5">
+                                {stat.finished && <span title="Fully watched" className="text-emerald-300"><CheckCircle2 className="h-3 w-3" /></span>}
+                                {isFavourite(folder) && <span title="Favourite" className="text-rose-300"><Heart className="h-3 w-3 fill-current" /></span>}
+                                {isFollowed(folder) && <span title="Followed for new episode alerts" className="text-sky-200"><Bell className="h-3 w-3" /></span>}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* Bottom: title, progress, single meta line */}
+                      <div className="absolute bottom-0 left-0 right-0 p-3 pointer-events-none z-10 flex flex-col justify-end gap-1.5">
                         <h4
-                          className="text-xs sm:text-sm font-extrabold text-white tracking-tight line-clamp-2 group-hover:text-red-400 transition-colors drop-shadow-sm"
+                          className="ep-title !text-[13px] sm:!text-sm !font-bold line-clamp-2 group-hover:!text-rose-300 transition-colors drop-shadow"
                           title={displayTitle}
                         >
                           {displayTitle}
                         </h4>
-                        {/* Watch progress bar: the shelf carries the resume state that
-                            used to live in the removed episode grid. */}
                         {stat.percent > 0 && !folder.isDownloading && (
-                          <div className="h-1 w-full overflow-hidden rounded-full bg-white/15">
+                          <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/15">
                             <div
-                              className={`h-full rounded-full transition-all ${stat.finished ? 'bg-emerald-400' : 'bg-rose-500'}`}
+                              className={`h-full rounded-full transition-all ${stat.finished ? 'bg-emerald-400' : 'bg-gradient-to-r from-rose-600 to-pink-300'}`}
                               style={{ width: `${Math.max(4, stat.percent)}%` }}
                             />
                           </div>
                         )}
-                        <p className="text-[10px] text-zinc-400 truncate">
-                        {folder.collectionOnly
-                          ? userEntry?.status
-                            ? `${userEntry.status.charAt(0).toUpperCase() + userEntry.status.slice(1)} · Not downloaded`
-                            : 'Saved · not downloaded'
-                          : folder.isDownloading && folder.downloadProgress !== undefined
-                            ? `Downloading ${folder.downloadProgress}%`
-                            : stat.finished
-                              ? 'Watched'
-                              : stat.started
-                                ? `${stat.completed}/${stat.total} watched`
-                                : `${folder.episodes.length} episodes`}
-                        </p>
+                        <div className="ep-meta flex items-center gap-2">
+                          <span className="truncate">
+                            {folder.collectionOnly
+                              ? 'Not downloaded'
+                              : folder.isDownloading && folder.downloadProgress !== undefined
+                                ? `Downloading ${folder.downloadProgress}%`
+                                : isFolderMovie(folder)
+                                  ? (stat.finished ? 'Movie · Watched' : 'Movie')
+                                  : stat.finished
+                                    ? `Watched · ${folder.episodes.length} ep`
+                                    : stat.started
+                                      ? `${stat.completed} / ${stat.total} watched`
+                                      : `${folder.episodes.length} episodes`}
+                          </span>
+                          {(displayScore || userEntry?.score) ? (
+                            <span className="ml-auto inline-flex shrink-0 items-center gap-1 !text-amber-300/90">
+                              <Star className="w-2.5 h-2.5 fill-current" />
+                              {displayScore ? (displayScore / 10).toFixed(1) : `${userEntry?.score}/10`}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -845,36 +815,36 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
         </div>
       )}
 
-      {hoveredFolderState && (
-        <AnimeHoverCardPortal
-          anchorEl={hoveredFolderState.anchorEl}
-          open={hoveredFolderOpen}
+      {[exitingFolderState, hoveredFolderState].map((hs, slot) => hs && (
+        <AnimeHoverCardPortal key={hs.folder.folderPath}
+          anchorEl={hs.anchorEl}
+          open={slot === 1 && hoveredFolderOpen}
           data={{
-            anilistId: hoveredFolderState.folder.anilistId ?? null,
-            idMal: hoveredFolderState.idMal,
-            title: hoveredFolderState.displayTitle,
-            posterUrl: hoveredFolderState.posterSrc,
-            bannerUrl: hoveredFolderState.folder.bannerUrl ?? null,
-            description: hoveredFolderState.folder.synopsis ?? null,
-            format: isFolderMovie(hoveredFolderState.folder) ? 'MOVIE' : 'TV',
-            episodesCount: hoveredFolderState.folder.totalEpisodes || hoveredFolderState.folder.episodes.length || null,
-            localEpisodesCount: hoveredFolderState.folder.collectionOnly ? null : hoveredFolderState.folder.episodes.length,
-            averageScore: hoveredFolderState.displayScore,
-            genres: hoveredFolderState.folder.genres,
-            isLocal: !hoveredFolderState.folder.collectionOnly,
-            hasDubAudio: hoveredFolderState.folder.hasDubAudio,
+            anilistId: hs.folder.anilistId ?? null,
+            idMal: hs.idMal,
+            title: hs.displayTitle,
+            posterUrl: hs.posterSrc,
+            bannerUrl: hs.folder.bannerUrl ?? null,
+            description: hs.folder.synopsis ?? null,
+            format: isFolderMovie(hs.folder) ? 'MOVIE' : 'TV',
+            episodesCount: hs.folder.totalEpisodes || hs.folder.episodes.length || null,
+            localEpisodesCount: hs.folder.collectionOnly ? null : hs.folder.episodes.length,
+            averageScore: hs.displayScore,
+            genres: hs.folder.genres,
+            isLocal: !hs.folder.collectionOnly,
+            hasDubAudio: hs.folder.hasDubAudio,
           }}
           onPrimaryClick={() => {
-            const targetFolder = hoveredFolderState.folder;
+            const targetFolder = hs.folder;
             closeHoveredFolderImmediate();
             onOpenFolderDetails(targetFolder, Boolean(targetFolder.collectionOnly));
           }}
           onClose={closeHoveredFolderAnimated}
-          onExited={handleHoverFolderExited}
+          onExited={slot === 1 ? handleHoverFolderExited : handleExitingFolderExited}
           onPointerEnterCard={cancelHoverClose}
           onPointerLeaveCard={scheduleHoverClose}
         />
-      )}
+      ))}
     </div>
   );
 };

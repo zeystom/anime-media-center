@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { Navbar } from './components/Navbar';
+import { StartupReveal } from './components/StartupReveal';
 import { HomeView, DiscoverNavigationTarget } from './components/Home/HomeView';
 import type { DetailSource } from './components/AnimeDetail/AnimeDetailView';
 import { CompletionPrompt, CompletionPromptData } from './components/common/CompletionPrompt';
@@ -1093,7 +1094,9 @@ export const App: React.FC = () => {
         ? previous.filter((item) => !(item.state === 'downloading' && item.infoHash && !state.jobs.some((job) => job.infoHash === item.infoHash)))
         : previous;
     });
-    p2pSeededRef.current = true;
+    if (state.enabled || !(settingsRef.current?.enableP2P && state.consentAccepted)) {
+      p2pSeededRef.current = true;
+    }
   }, [folders, upsertDownloadNotification, markNotificationRead, handleNotificationAction, exitPlayerIfOpen]);
 
   // P2P state: initial load + live subscription (unsubscribed on unmount).
@@ -1276,10 +1279,11 @@ export const App: React.FC = () => {
         console.warn('Could not check airing updates:', error);
       }
     };
-    void pollAiring();
+    const initialTimer = window.setTimeout(() => void pollAiring(), 12_000);
     const timer = window.setInterval(() => void pollAiring(), 15 * 60 * 1000);
     return () => {
       cancelled = true;
+      window.clearTimeout(initialTimer);
       window.clearInterval(timer);
     };
   }, [folders, followedAnime, addNotification, scheduleAutoDownloadRetry]);
@@ -1294,11 +1298,13 @@ export const App: React.FC = () => {
     }
 
     try {
-      const appSettings = await window.electronAPI.getSettings();
+      const [appSettings, watchHistory] = await Promise.all([
+        window.electronAPI.getSettings(),
+        window.electronAPI.getAllPlaybackProgress(),
+      ]);
       setSettings(appSettings);
-      checkBinariesStatus(appSettings);
+      window.setTimeout(() => checkBinariesStatus(appSettings), 6000);
 
-      const watchHistory = await window.electronAPI.getAllPlaybackProgress();
       setHistory(watchHistory);
       refreshUserEntries();
 
@@ -2553,7 +2559,8 @@ export const App: React.FC = () => {
         onToggleSave={toggleSaveWatchlist}
         onWatchTrailer={handleWatchTrailer}
       >
-      <div className="animate-app-enter relative flex h-screen w-screen flex-col overflow-hidden bg-[#07060A] font-sans text-zinc-100">
+      <StartupReveal ready={!loading} />
+      <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#07060A] font-sans text-zinc-100">
       {/* Top Navbar - Only rendered in Menu/Library/Whisper views */}
       {!activePlayerEpisode && (
         <>

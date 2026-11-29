@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Film, Play, X } from 'lucide-react';
+import { ArrowRight, Clock3, Play, X } from 'lucide-react';
 import { Episode, HeroBannerSources, PlaybackProgress, RemoteEpisodesResult } from '../../types';
 import { formatTime, cleanSeriesTitle, cleanEpisodeTitle, resolveEpisodeBadgeLabel, resolveResumeUnitLabel } from '../../utils/format';
 import { buildHeroBannerCandidates, invalidateResolvedHeroBanner, useResolvedHeroBanner } from '../../utils/heroBanner';
@@ -25,8 +25,8 @@ interface UpNextWidgetProps {
 
 const hueByUrlCache = new Map<string, number | null>();
 
-const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDetails, onWatchTrailer }) => {
-  const { progress, episode, seasonName, posterUrl, bannerUrl, anilistId, isUpNext } = data;
+const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDetails }) => {
+  const { progress, episode, seasonName, posterUrl, bannerUrl, anilistId } = data;
 
   // Use hosted artwork only. The local thumbnail endpoint may need to seek and
   // decode the full episode file, which is too expensive for the Home banner.
@@ -163,7 +163,9 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
     let cancelled = false;
     let lastLogosKey = '';
     const hasFastHeroApi = Boolean(window.electronAPI?.getFastHeroBannerSources);
-    const parsedNumber = cleanEpisodeTitle(episode.fileName).episodeNumber;
+    const parsedNumber =
+      cleanEpisodeTitle(episode.fileName).episodeNumber ??
+      (parseInt(String(progress.episodeNumber || episode.episodeNumber || '').replace(/\D/g, ''), 10) || null);
 
     const applyRemoteResult = (result?: RemoteEpisodesResult | null) => {
       if (cancelled || !result) return;
@@ -200,7 +202,7 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
       cancelled = true;
       unsubscribe?.();
     };
-  }, [anilistId, episode.fileName]);
+  }, [anilistId, episode.fileName, progress.episodeNumber, episode.episodeNumber]);
 
   // Episode synopsis takes priority over the series overview when available,
   // falling back to the AniList anime description (cached 24 h on main).
@@ -327,8 +329,9 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
   };
   const remaining = Math.max(0, progress.duration - progress.currentTime);
   const isMovie = apiFormat ? apiFormat.toUpperCase() === 'MOVIE' : Boolean(data.isMovie);
-  const badgeLabel = isMovie ? resolveEpisodeBadgeLabel(progress.episodeNumber, true) : progress.episodeNumber;
-  const resumeTarget = resolveResumeUnitLabel(progress.episodeNumber, isMovie);
+  const kindHints = [apiFormat, episode.fileName, episode.kitsuTitle, episode.episodeTitle, seasonName];
+  const badgeLabel = resolveEpisodeBadgeLabel(progress.episodeNumber, isMovie, ...kindHints);
+  const resumeTarget = resolveResumeUnitLabel(progress.episodeNumber, isMovie, ...kindHints);
   const parsedEpisodeTitle = cleanEpisodeTitle(episode.fileName).displayTitle;
   const isReleaseText = (value: string | null | undefined) =>
     !value || /[\[\]]/.test(value) || /\b(?:2160p|1080p|720p|web[- ]?rip|web[- ]?dl|bluray|h\.?265|x265|hevc|e[- ]?ac[- ]?3|multi[- ]audio|dual[- ]audio|repack)\b/i.test(value);
@@ -397,14 +400,6 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
         className="home-hero-inner relative z-10 flex w-full flex-col justify-end px-6 pb-7 pt-28 md:pb-9 md:pt-32 2xl:px-8 2xl:pb-10"
       >
         <div className="home-hero-content flex max-w-3xl flex-col">
-        <div className="home-hero-badges mb-3.5 flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.14em] shadow-[0_0_24px_rgba(244,63,94,0.12)]" style={{ borderColor: `hsla(${themeHue}, 78%, 70%, .38)`, backgroundColor: `hsla(${themeHue}, 78%, 55%, .17)`, color: `hsl(${themeHue} 85% 82%)` }}>
-            <span className="h-2 w-2 rounded-full shadow-[0_0_8px_currentColor]" style={{ backgroundColor: `hsl(${themeHue} 88% 72%)` }} />{isUpNext ? 'Up next' : 'Continue playing'}
-          </span>
-          {isMovie && badgeLabel && <span className="rounded-md border border-white/15 bg-black/35 px-3 py-1.5 font-mono text-xs font-semibold text-zinc-200 backdrop-blur">{badgeLabel}</span>}
-          <span className="rounded-md border border-white/15 bg-black/35 px-3 py-1.5 font-mono text-xs text-zinc-300 backdrop-blur">{formatTime(progress.currentTime)} / {formatTime(progress.duration)}</span>
-        </div>
-
         {activeLogoUrl && (
           <img
             key={activeLogoUrl}
@@ -436,20 +431,22 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
           className={
             showLogo
               ? 'sr-only'
-              : 'home-hero-title max-w-3xl text-4xl font-black leading-[1.03] tracking-tight text-white drop-shadow-lg md:text-6xl 2xl:text-7xl'
+              : "home-hero-title max-w-3xl font-['Space_Grotesk','Inter',sans-serif] text-4xl font-black leading-[1.03] tracking-tight text-white drop-shadow-lg md:text-6xl 2xl:text-7xl"
           }
           title={displayTitle}
         >
           {displayTitle}
         </h2>
-        <p className="home-hero-ep-title mt-2 text-lg font-bold text-zinc-100 [text-shadow:0_2px_10px_rgba(0,0,0,0.9)] md:text-xl 2xl:text-2xl">{episodeTitle}</p>
+        <p className="home-hero-ep-title mt-2 font-['Space_Grotesk','Inter',sans-serif] text-lg font-bold tracking-[-0.01em] text-zinc-100 [text-shadow:0_2px_12px_rgba(0,0,0,0.9)] md:text-xl 2xl:text-[22px]">
+          {episodeTitle}
+        </p>
         {description && (
           <>
             <p
               ref={descriptionRef}
               onClick={() => { if (descriptionClamped) setDescriptionReaderOpen(true) }}
               title={descriptionClamped ? 'Show full description' : undefined}
-              className={`home-hero-desc mt-2.5 max-w-2xl text-sm leading-relaxed text-zinc-200/90 [text-shadow:0_2px_8px_rgba(0,0,0,0.95)] transition-colors md:text-[15px] 2xl:text-base line-clamp-2 ${
+              className={`home-hero-desc mt-2 max-w-xl text-[13.5px] leading-relaxed text-zinc-300/90 [text-shadow:0_2px_10px_rgba(0,0,0,0.95)] transition-colors md:text-sm 2xl:max-w-2xl 2xl:text-[15px] line-clamp-2 ${
                 descriptionClamped ? 'cursor-pointer hover:text-white' : ''
               }`}
             >
@@ -459,33 +456,62 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
               <button
                 type="button"
                 onClick={() => setDescriptionReaderOpen(true)}
-                className="home-hero-show-more mt-1 self-start text-xs font-semibold text-zinc-300 [text-shadow:0_1px_6px_rgba(0,0,0,0.95)] transition-colors hover:text-white"
+                className="home-hero-show-more mt-1 inline-flex items-center gap-1 self-start font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold text-rose-300/90 [text-shadow:0_1px_6px_rgba(0,0,0,0.95)] transition-colors hover:text-rose-200"
               >
-                Show more
+                Read full synopsis <span aria-hidden="true">↗</span>
               </button>
             )}
           </>
         )}
 
-        <div className={`home-hero-progress max-w-lg 2xl:max-w-xl ${description ? 'mt-4' : 'mt-5'}`}>
-          <div className="home-hero-progress-meta mb-2 flex items-center justify-between font-mono text-xs text-zinc-200 [text-shadow:0_1px_6px_rgba(0,0,0,0.95)]">
-            <span>{percent}% completed</span><span>{formatTime(remaining)} remaining</span>
+        {progress.duration > 0 && (
+          <div className={`home-hero-progress max-w-md 2xl:max-w-lg ${description ? 'mt-4' : 'mt-5'}`}>
+            <div className="home-hero-progress-meta mb-1.5 flex items-center justify-between font-['Space_Grotesk','Inter',sans-serif] text-xs font-medium text-zinc-300/90 tabular-nums [text-shadow:0_1px_8px_rgba(0,0,0,0.95)]">
+              <span className="inline-flex items-center gap-1.5">
+                <Clock3 className="h-3.5 w-3.5 text-zinc-400" />
+                {progress.currentTime > 0
+                  ? `${formatTime(progress.currentTime)} / ${formatTime(progress.duration)}`
+                  : formatTime(progress.duration)}
+              </span>
+              <span className="text-zinc-400">
+                {progress.currentTime > 0
+                  ? `${percent > 0 ? `${percent}% · ` : ''}${Math.max(1, Math.round(remaining / 60))} min left`
+                  : 'Ready to start'}
+              </span>
+            </div>
+            <div className="home-hero-progress-track h-1 overflow-hidden rounded-full bg-white/[0.14] backdrop-blur-sm">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${progress.currentTime > 0 ? Math.max(2, percent) : 0}%`,
+                  background: `linear-gradient(90deg, hsl(${themeHue} 78% 48%), #FF4D8D)`,
+                  boxShadow: '0 0 12px rgba(255, 50, 120, 0.45)',
+                }}
+              />
+            </div>
           </div>
-          <div className="home-hero-progress-track h-2.5 overflow-hidden rounded-full border border-white/10 bg-black/70 p-[2px]">
-            <div className="h-full rounded-full transition-all" style={{ width: `${percent}%`, background: 'linear-gradient(90deg, #9E1148, #FF1E6D)', boxShadow: '0 0 16px rgba(255, 30, 109, 0.45)' }} />
-          </div>
-        </div>
+        )}
 
-        <div className="home-hero-actions mt-5 flex flex-wrap items-center gap-3.5">
-          <button onClick={() => onPlay(episode, startAt)} className="home-hero-btn-primary btn-hue inline-flex items-center gap-2.5 rounded-2xl px-7 py-4 text-[15px] font-extrabold text-white transition hover:-translate-y-0.5 active:translate-y-0" title={`Resume ${resumeTarget}`}>
-            <Play className="h-[18px] w-[18px] fill-current" /> Resume {resumeTarget}
+        <div className="home-hero-actions mt-5 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => onPlay(episode, startAt)}
+            className="home-hero-btn-primary btn-hue inline-flex items-center gap-2.5 rounded-xl px-6 py-3.5 font-['Space_Grotesk','Inter',sans-serif] text-sm font-bold tracking-[0.01em] text-white transition hover:-translate-y-0.5 active:translate-y-0"
+            title={`${startAt > 0 ? 'Resume' : 'Play'} ${resumeTarget}`}
+          >
+            <Play className="h-4 w-4 fill-current" />
+            <span>{startAt > 0 ? `Resume ${resumeTarget}` : `Play ${resumeTarget}`}</span>
           </button>
-          {onOpenDetails && <button onClick={onOpenDetails} className="home-hero-btn-secondary inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/[0.06] px-6 py-4 text-[15px] font-semibold text-zinc-100 backdrop-blur transition hover:bg-white/10">
-            Anime overview <ArrowRight className="h-[18px] w-[18px]" />
-          </button>}
-          {onWatchTrailer && <button type="button" onClick={onWatchTrailer} className="home-hero-btn-secondary inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/[0.06] px-6 py-4 text-[15px] font-semibold text-zinc-100 backdrop-blur transition hover:bg-white/10">
-            <Film className="h-[18px] w-[18px] text-rose-300" /> Watch Trailer
-          </button>}
+          {onOpenDetails && (
+            <button
+              type="button"
+              onClick={onOpenDetails}
+              className="group/btn home-hero-btn-secondary inline-flex items-center gap-2 rounded-xl border border-white/[0.12] bg-[#0e0915]/70 px-5 py-3.5 font-['Space_Grotesk','Inter',sans-serif] text-sm font-semibold text-zinc-100 shadow-[0_4px_18px_rgba(0,0,0,0.3)] backdrop-blur-md transition hover:border-white/25 hover:bg-[#171024]/85 hover:text-white"
+            >
+              <span>Anime overview</span>
+              <ArrowRight className="h-4 w-4 text-zinc-300 transition-transform duration-150 group-hover/btn:translate-x-0.5 group-hover/btn:text-white" />
+            </button>
+          )}
         </div>
         </div>
       </div>

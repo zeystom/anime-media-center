@@ -188,24 +188,49 @@ export function isFolderMovie(folder: {
  * Resolves a human-readable media unit badge ("Movie" for feature films without
  * a numeric episode tag instead of generic "EP").
  */
-export function resolveEpisodeBadgeLabel(label?: string | number | null, isMovie?: boolean): string {
+const RELEASE_KIND_PATTERNS: Array<[RegExp, string]> = [
+  [/\b(?:NC[\s._-]?OP|creditless[\s._-]?op(?:ening)?)\b/i, 'NCOP'],
+  [/\b(?:NC[\s._-]?ED|creditless[\s._-]?ed|creditless[\s._-]?ending)\b/i, 'NCED'],
+  [/\b(?:OVA|OAV)\b/i, 'OVA'],
+  [/\bOAD\b/i, 'OAD'],
+  [/\bONA\b/i, 'ONA'],
+  [/\b(?:recap|summary)\b/i, 'Recap'],
+  [/\b(?:specials?|SP\d*|extra|bonus|omake)\b/i, 'Special'],
+  [/\b(?:PV|preview|trailer|teaser|CM)\b/i, 'PV'],
+  [/\b(?:movie|film|gekijouban)\b|劇場版/i, 'Movie'],
+]
+
+/** Detects OVA / ONA / Special / Movie etc. from file names or titles. */
+export function detectReleaseKind(...hints: Array<string | null | undefined>): string | null {
+  const text = hints.filter(Boolean).join(' ')
+  if (!text) return null
+  for (const [pattern, label] of RELEASE_KIND_PATTERNS) {
+    if (pattern.test(text)) return label
+  }
+  return null
+}
+
+export function resolveEpisodeBadgeLabel(label?: string | number | null, isMovie?: boolean, ...hints: Array<string | null | undefined>): string {
   const trimmed = String(label ?? '').trim();
   const isGenericEp = !trimmed || trimmed.toUpperCase() === 'EP';
   if (isMovie && isGenericEp) {
     return 'Movie';
   }
-  return trimmed || 'EP';
+  if (isGenericEp) {
+    return detectReleaseKind(...hints) || 'EP';
+  }
+  return trimmed;
 }
 
 /**
  * Resolves the unit label used in Resume action buttons ("Movie" for films,
  * exact episode tag for numbered episodes, or lowercase "episode" fallback).
  */
-export function resolveResumeUnitLabel(label?: string | number | null, isMovie?: boolean): string {
+export function resolveResumeUnitLabel(label?: string | number | null, isMovie?: boolean, ...hints: Array<string | null | undefined>): string {
   const trimmed = String(label ?? '').trim();
   const isGenericEp = !trimmed || trimmed.toUpperCase() === 'EP';
   if (isGenericEp) {
-    return isMovie ? 'Movie' : 'episode';
+    return isMovie ? 'Movie' : detectReleaseKind(...hints) || 'episode';
   }
   return trimmed;
 }

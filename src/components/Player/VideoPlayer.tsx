@@ -188,7 +188,7 @@ function parseAssToCues(assContent: string): SubtitleCue[] {
 export interface DetectedOpening {
   start: number;
   end: number;
-  source: 'chapter' | 'subtitle_tag' | 'subtitle_lyrics' | 'cues' | 'aniskip';
+  source: 'chapter' | 'subtitle_tag' | 'subtitle_lyrics' | 'cues' | 'aniskip' | 'introdb';
   title?: string;
 }
 
@@ -606,39 +606,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return detectOpeningRange(metadata?.chapters, loadedAssContent, mainCues);
   }, [metadata?.chapters, loadedAssContent, mainCues]);
 
-  // AniSkip Online Fallback (for bare releases without chapters or ASS styles)
+  // AniSkip / IntroDB Online Fallback (for bare releases without chapters or ASS styles)
   const [aniSkipOpening, setAniSkipOpening] = useState<DetectedOpening | null>(null);
-
-  useEffect(() => {
-    // If local detection already resolved the opening, do not query AniSkip
-    if (localOpening || duration <= 0) return;
-
-    let isCancelled = false;
-    const epNum = parseInt(episode.episodeNumber.replace(/\D/g, ''), 10) || 1;
-    const seriesName = effectiveAnimeTitle || parsed.seriesTitle || folderPath.split(/[/\\]/).pop() || '';
-
-    if (window.electronAPI.getAniSkipTimes && seriesName && epNum > 0) {
-      window.electronAPI
-        .getAniSkipTimes(seriesName, epNum, duration)
-        .then((res) => {
-          if (isCancelled || !res?.op) return;
-          setAniSkipOpening({
-            start: res.op.start,
-            end: res.op.end,
-            source: 'aniskip',
-            title: 'Opening (AniSkip)',
-          });
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [localOpening, duration, episode.episodeNumber, effectiveAnimeTitle, parsed.seriesTitle, folderPath]);
-
-  // Effective opening: local detection first, AniSkip fallback second
-  const detectedOpening = localOpening || aniSkipOpening;
+  const [onlineEnding, setOnlineEnding] = useState<{ start: number; end: number } | null>(null);
 
   const edChapter = useMemo(() => {
     if (!metadata?.chapters || duration <= 0) return null;
@@ -647,10 +617,61 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     );
   }, [metadata?.chapters, duration]);
 
+  useEffect(() => {
+    // If local detection already resolved both opening and ending, skip online lookup
+    if ((localOpening && edChapter) || duration <= 0) return;
+
+    let isCancelled = false;
+    const releaseParsed = parseReleaseCore(episode.fileName);
+    const epNum = releaseParsed.episodeNumber ?? (parseInt(episode.episodeNumber.replace(/\D/g, ''), 10) || 1);
+    const seriesName = effectiveAnimeTitle || parsed.seriesTitle || folderPath.split(/[/\\]/).pop() || '';
+
+    if (window.electronAPI.getAniSkipTimes && (seriesName || anilistId) && epNum > 0) {
+      window.electronAPI
+        .getAniSkipTimes(seriesName, epNum, duration, {
+          anilistId: anilistId ?? null,
+          season: releaseParsed.season ?? null,
+        })
+        .then((res) => {
+          if (isCancelled || !res) return;
+          if (!localOpening && res.op) {
+            setAniSkipOpening({
+              start: res.op.start,
+              end: res.op.end,
+              source: res.source === 'introdb' ? 'introdb' : 'aniskip',
+              title: res.source === 'introdb' ? 'Opening (IntroDB)' : 'Opening (AniSkip)',
+            });
+          }
+          if (!edChapter && res.ed) {
+            setOnlineEnding({ start: res.ed.start, end: res.ed.end });
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    localOpening,
+    edChapter,
+    duration,
+    episode.fileName,
+    episode.episodeNumber,
+    effectiveAnimeTitle,
+    parsed.seriesTitle,
+    folderPath,
+    anilistId,
+  ]);
+
+  // Effective opening: local detection first, online fallback second
+  const detectedOpening = localOpening || aniSkipOpening;
+
   const endingStartTime = useMemo(() => {
     if (edChapter) return edChapter.start;
+    if (onlineEnding) return onlineEnding.start;
     return duration > 90 ? duration - 90 : Infinity;
-  }, [edChapter, duration]);
+  }, [edChapter, onlineEnding, duration]);
 
   const [isEndingCardDismissed, setIsEndingCardDismissed] = useState<boolean>(false);
   const [isIntroDismissed, setIsIntroDismissed] = useState<boolean>(false);
@@ -660,6 +681,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setIsIntroDismissed(false);
     setLoadedAssContent('');
     setAniSkipOpening(null);
+    setOnlineEnding(null);
   }, [episode.filePath]);
 
   const isEndingActive =

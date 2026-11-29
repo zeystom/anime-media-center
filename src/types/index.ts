@@ -3,6 +3,7 @@ import type { WhisperEngineDownloadProgress } from '../../electron/types';
 
 export type {
   CatalogItem,
+  CatalogTag,
   CatalogTrailer,
   CatalogRelatedTitle,
   FranchiseSeasonEntry,
@@ -68,6 +69,7 @@ export interface ElectronAPI {
   onWindowMaximizedChange: (callback: (isMaximized: boolean) => void) => () => void;
   onStartupStatus?: (callback: (data: { phase: string; detail?: string; progress: number }) => void) => () => void;
   onStartupExit?: (callback: () => void) => () => void;
+  waitForBackendReady?: () => Promise<void>;
   getSettings: () => Promise<import('../../electron/types').AppSettings>;
   updateSettings: (settings: Partial<import('../../electron/types').AppSettings>) => Promise<import('../../electron/types').AppSettings>;
   browseFolder: (defaultPath?: string) => Promise<string | null>;
@@ -132,7 +134,12 @@ export interface ElectronAPI {
   getStreamUrl: (filePath: string, audioTrackIndex: number, startTime: number) => Promise<StreamInfo>;
   stopVideoStream: () => Promise<void>;
   getThumbnailUrl: (filePath: string, time: number) => Promise<string>;
-  getAniSkipTimes: (seriesName: string, episodeNum: number, duration: number) => Promise<{ op?: { start: number; end: number }; ed?: { start: number; end: number } } | null>;
+  getAniSkipTimes: (
+    seriesName: string,
+    episodeNum: number,
+    duration: number,
+    options?: { anilistId?: number | null; season?: number | null }
+  ) => Promise<{ op?: { start: number; end: number }; ed?: { start: number; end: number }; source?: 'aniskip' | 'introdb' } | null>;
   startWhisperSeason: (
     folderPath: string,
     audioTrackNum: number,
@@ -255,5 +262,7 @@ export interface ElectronAPI {
 declare global {
   interface Window {
     electronAPI: ElectronAPI;
+    __kaikoSplashBootAt?: number;
+    __kaikoExitSplash?: () => void;
   }
 }

@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('startup:exit', handler);
     return () => ipcRenderer.removeListener('startup:exit', handler);
   },
+  waitForBackendReady: () => ipcRenderer.invoke('startup:wait-ready'),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   updateSettings: (settings: Partial<AppSettings>) => ipcRenderer.invoke('update-settings', settings),
   browseFolder: (defaultPath?: string) => ipcRenderer.invoke('browse-folder', defaultPath),
@@ -106,8 +107,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopVideoStream: () => ipcRenderer.invoke('stop-video-stream'),
   getThumbnailUrl: (filePath: string, time: number) =>
     ipcRenderer.invoke('get-thumbnail-url', filePath, time),
-  getAniSkipTimes: (seriesName: string, episodeNum: number, duration: number) =>
-    ipcRenderer.invoke('get-aniskip-times', seriesName, episodeNum, duration),
+  getAniSkipTimes: (seriesName: string, episodeNum: number, duration: number, options?: { anilistId?: number | null; season?: number | null }) =>
+    ipcRenderer.invoke('get-aniskip-times', seriesName, episodeNum, duration, options),
   startWhisperSeason: (folderPath: string, audioTrackNum: number, skipExistingSrt: boolean, options?: any) =>
     ipcRenderer.invoke('start-whisper-season', folderPath, audioTrackNum, skipExistingSrt, options),
   cancelWhisper: () => ipcRenderer.invoke('cancel-whisper'),

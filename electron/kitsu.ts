@@ -6,7 +6,10 @@ import { storage } from './storage';
 // safe to bundle in the main process).
 // Source of truth: src/lib/releaseParser/regexEngine.ts
 import { normalizeReleaseString } from '../src/lib/releaseParser/regexEngine.ts';
-import { getFribbIndex, lookupAnilistIdByKitsu } from './fribb';
+import { getFribbIndex, lookupAnilistIdByKitsu, lookupFribbIds } from './fribb';
+import { getCachedSkipLookupIds } from './aniZip';
+import { fetchIntroDbTimes, parseAniSkipResponse, type SkipTimesResult } from './introdb';
+import { resolveTvMazeImdbContext } from './tvmaze';
 
 export interface KitsuEpisodeInfo {
   number: number;
@@ -813,43 +816,117 @@ export async function getKitsuMetadata(rawSeriesName: string, expectedEpisodes: 
   }
 }
 
+function extractSeasonFromName(name: string): number | null {
+  if (!name) return null;
+  const match = name.match(/\bseason\s*0*(\d+)\b|\b0*(\d+)(?:st|nd|rd|th)\s+season\b|\bs0*(\d+)\b/i);
+  const parsed = Number(match?.[1] ?? match?.[2] ?? match?.[3]);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 /**
- * Fetches community opening and ending timestamps from AniSkip API (aniskip.com).
- * Uses MyAnimeList ID from AniList metadata.
+ * Fetches community opening and ending timestamps from AniSkip API (aniskip.com),
+ * falling back to IntroDB (api.introdb.app) when AniSkip is missing OP or ED.
  */
 export async function fetchAniSkipTimes(
   rawSeriesName: string,
   episodeNum: number,
-  episodeLength: number
-): Promise<{ op?: { start: number; end: number }; ed?: { start: number; end: number } } | null> {
+  episodeLength: number,
+  options?: { anilistId?: number | null; season?: number | null },
+): Promise<SkipTimesResult | null> {
   try {
-    const meta = await getKitsuMetadata(rawSeriesName);
-    const malId = meta?.malId;
-    if (!malId || episodeNum <= 0) return null;
+    if (!Number.isFinite(episodeNum) || episodeNum <= 0) return null;
 
-    const lengthParam = episodeLength > 0 ? `&episodeLength=${Math.round(episodeLength)}` : '';
-    const url = `https://api.aniskip.com/v2/skip-times/${malId}/${episodeNum}?types=op&types=ed${lengthParam}`;
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'AnimeMediaCenter/1.0',
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(4000),
-    });
+    let resolvedAnilistId =
+      options?.anilistId != null && Number.isFinite(Number(options.anilistId)) && Number(options.anilistId) > 0
+        ? Math.trunc(Number(options.anilistId))
+        : null;
 
-    if (!res.ok) return null;
-    const json = await res.json();
-    if (!json.found || !Array.isArray(json.results)) return null;
+    let cachedIds = resolvedAnilistId
+      ? getCachedSkipLookupIds(resolvedAnilistId)
+      : { imdbId: null, tvdbSeason: null, malId: null };
 
-    const result: { op?: { start: number; end: number }; ed?: { start: number; end: number } } = {};
-    for (const item of json.results) {
-      if (item.skipType === 'op' && item.interval) {
-        result.op = { start: item.interval.startTime, end: item.interval.endTime };
-      } else if (item.skipType === 'ed' && item.interval) {
-        result.ed = { start: item.interval.startTime, end: item.interval.endTime };
+    let malId: number | null = cachedIds.malId;
+    let imdbId: string | null = cachedIds.imdbId;
+
+    if (!malId && rawSeriesName && rawSeriesName.trim()) {
+      const meta = await getKitsuMetadata(rawSeriesName);
+      if (meta?.malId) malId = meta.malId;
+      if (!resolvedAnilistId && meta?.anilistId) {
+        resolvedAnilistId = meta.anilistId;
+        cachedIds = getCachedSkipLookupIds(resolvedAnilistId);
+        if (!imdbId) imdbId = cachedIds.imdbId;
       }
     }
-    return result;
+
+    let aniSkipResult: { op?: { start: number; end: number }; ed?: { start: number; end: number } } | null = null;
+    if (malId) {
+      const lengthParam = episodeLength > 0 ? `&episodeLength=${Math.round(episodeLength)}` : '';
+      const url = `https://api.aniskip.com/v2/skip-times/${malId}/${episodeNum}?types=op&types=ed&types=mixed-op&types=mixed-ed${lengthParam}`;
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent': 'AnimeMediaCenter/1.0',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => null);
+
+      if (res && res.ok) {
+        const json = await res.json().catch(() => null);
+        aniSkipResult = parseAniSkipResponse(json);
+      }
+    }
+
+    if (aniSkipResult?.op && aniSkipResult?.ed) {
+      return { ...aniSkipResult, source: 'aniskip' };
+    }
+
+    const explicitOrCachedSeason =
+      (options?.season != null && Number.isInteger(options.season) && options.season > 0 ? options.season : null) ??
+      cachedIds.tvdbSeason ??
+      extractSeasonFromName(rawSeriesName);
+
+    let introDbResult: { op?: { start: number; end: number }; ed?: { start: number; end: number } } | null = null;
+    if (!aniSkipResult?.op || !aniSkipResult?.ed) {
+      if (!imdbId && resolvedAnilistId) {
+        await getFribbIndex().catch(() => {});
+        imdbId = lookupFribbIds(resolvedAnilistId)?.imdbId ?? null;
+      }
+
+      let tvMazeSeason: number | null = null;
+      if (!imdbId) {
+        const tvMazeMeta = await resolveTvMazeImdbContext(rawSeriesName, {
+          anilistId: resolvedAnilistId,
+          season: explicitOrCachedSeason,
+        });
+        if (tvMazeMeta) {
+          imdbId = tvMazeMeta.imdbId;
+          tvMazeSeason = tvMazeMeta.season;
+        }
+      }
+
+      const resolvedSeason = explicitOrCachedSeason ?? tvMazeSeason ?? 1;
+      if (imdbId) {
+        introDbResult = await fetchIntroDbTimes(imdbId, resolvedSeason, episodeNum, episodeLength);
+      }
+    }
+
+    const op = aniSkipResult?.op ?? introDbResult?.op;
+    const ed = aniSkipResult?.ed ?? introDbResult?.ed;
+    if (!op && !ed) return null;
+
+    const source: 'aniskip' | 'introdb' = aniSkipResult?.op
+      ? 'aniskip'
+      : introDbResult?.op
+        ? 'introdb'
+        : aniSkipResult
+          ? 'aniskip'
+          : 'introdb';
+
+    return {
+      ...(op ? { op } : {}),
+      ...(ed ? { ed } : {}),
+      source,
+    };
   } catch {
     return null;
   }

@@ -547,6 +547,8 @@ async function createWindow() {
     const startup = app as typeof app & {
       __kaikoStartupSplash?: BrowserWindow;
       __kaikoStartupShownAt?: number;
+      __kaikoSplashLoadedApp?: boolean;
+      __kaikoMarkBackendReady?: () => void;
       __kaikoUserMinimized?: boolean;
     };
     mainWindow = startup.__kaikoStartupSplash || new BrowserWindow({
@@ -624,7 +626,7 @@ async function createWindow() {
       try {
         cleanupOldCaches();
       } catch {}
-    }, 5000);
+    }, 45_000).unref?.();
 
     // Toggle DevTools with F12 or Ctrl+Shift+I
     mainWindow.webContents.on('before-input-event', (event, input) => {
@@ -689,40 +691,37 @@ async function createWindow() {
       });
     }
 
-    // Keep this single native window on the animated startup page for at least
-    // 2.5 seconds, plus up to 1.2s extra if a first-launch scan is finishing.
-    const minSplashMs = 2500;
-    const elapsed = startup.__kaikoStartupShownAt ? Date.now() - startup.__kaikoStartupShownAt : minSplashMs;
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, minSplashMs - elapsed)));
     if (startupScanPromise) {
       await Promise.race([
         startupScanPromise.catch(() => []),
-        new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+        new Promise<void>((resolve) => setTimeout(resolve, 900)),
       ]);
     }
-
-    emitStartupStatus({
-      phase: 'Ready',
-      detail: 'Launching interface',
-      progress: 100,
-    });
-    if (!mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('startup:exit');
-      await new Promise((resolve) => setTimeout(resolve, 260));
-    }
-    if (mainWindow.isDestroyed()) return;
-
-    if (process.env.VITE_DEV_SERVER_URL) {
-      await mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-    } else {
-      await mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+    if (mainWindow.isDestroyed()) {
+      startup.__kaikoMarkBackendReady?.();
+      return;
     }
 
-    // The startup animation and the main UI intentionally share one
-    // WebContents. Remove the splash document from Chromium's Back/Forward
-    // stack, otherwise a mouse Back click can restore the splash page and
-    // leave the user staring at a loading screen instead of the app.
-    if (!mainWindow.isDestroyed()) mainWindow.webContents.navigationHistory.clear();
+    startup.__kaikoMarkBackendReady?.();
+
+    if (!startup.__kaikoSplashLoadedApp) {
+      const bootShownAt = String(startup.__kaikoStartupShownAt || Date.now());
+      if (process.env.VITE_DEV_SERVER_URL) {
+        const devUrl = new URL(process.env.VITE_DEV_SERVER_URL);
+        devUrl.searchParams.set('bootShownAt', bootShownAt);
+        await mainWindow.loadURL(devUrl.toString());
+      } else {
+        await mainWindow.loadFile(path.join(__dirname, '../dist/index.html'), {
+          query: { bootShownAt },
+        });
+      }
+
+      // The startup animation and the main UI intentionally share one
+      // WebContents. Remove the splash document from Chromium's Back/Forward
+      // stack, otherwise a mouse Back click can restore the splash page and
+      // leave the user staring at a loading screen instead of the app.
+      if (!mainWindow.isDestroyed()) mainWindow.webContents.navigationHistory.clear();
+    }
     if (!startup.__kaikoUserMinimized && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       if (!mainWindow.isVisible()) {
@@ -738,11 +737,13 @@ async function createWindow() {
     // Refresh the local age-rating index in the background. On first install
     // this starts immediately; the renderer keeps its bundled snapshot until
     // the fresh copy is ready.
-    startAgeRatingsUpdater((ratings) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.webContents.send('age-ratings:updated', ratings);
-      }
-    });
+    setTimeout(() => {
+      startAgeRatingsUpdater((ratings) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send('age-ratings:updated', ratings);
+        }
+      });
+    }, 25_000).unref?.();
 
     // Check for updates on startup if enabled (default true)
     setTimeout(() => {
@@ -753,7 +754,7 @@ async function createWindow() {
           console.warn('[Main] Startup update check failed:', err);
         });
       }
-    }, 3000);
+    }, 18_000).unref?.();
 
     mainWindow.on('closed', () => {
       mainWindow = null;
@@ -802,6 +803,7 @@ function setupIpcHandlers() {
       desktopNotifier.notifyTorrentComplete(job);
     },
     persistDir: path.join(resolveUserDataPath(), 'torrents'),
+    deferAutoStartMs: 6000,
   });
 
   whisperManager.setHooks({
@@ -1023,9 +1025,9 @@ function setupIpcHandlers() {
       ];
 
       for (const dir of candidateDirs) {
-        if (fs.existsSync(dir)) {
+        {
           try {
-            const files = fs.readdirSync(dir);
+            const files = await fs.promises.readdir(dir);
             for (const f of files) {
               const fullModelPath = path.join(dir, f);
               if (!isModelDirectoryComplete(fullModelPath)) {
@@ -1717,8 +1719,8 @@ function setupIpcHandlers() {
     return `http://127.0.0.1:${port}/thumb?file=${encodeURIComponent(filePath)}&time=${time}`;
   });
 
-  ipcMain.handle('get-aniskip-times', async (_event, seriesName: string, episodeNum: number, duration: number) => {
-    return await fetchAniSkipTimes(seriesName, episodeNum, duration);
+  ipcMain.handle('get-aniskip-times', async (_event, seriesName: string, episodeNum: number, duration: number, options?: { anilistId?: number | null; season?: number | null }) => {
+    return await fetchAniSkipTimes(seriesName, episodeNum, duration, options);
   });
 
   ipcMain.handle('start-whisper-season', async (_event, folderPath: string, audioTrackNum: number, skipExistingSrt: boolean, options?: any) => {
@@ -1884,7 +1886,7 @@ function setupIpcHandlers() {
     void fetchRemoteEpisodes(id).catch(() => {});
   });
 
-  const fribbWarmTimer = setTimeout(() => void warmFribbIndex(), 5000);
+  const fribbWarmTimer = setTimeout(() => void warmFribbIndex(), 16_000);
   fribbWarmTimer.unref?.();
 
   // ---- User Library (watching/completed/planning/dropped statuses + scores) ----

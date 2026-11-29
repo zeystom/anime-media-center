@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimeFolder, DiscoverMode, Episode, PlaybackProgress, UserLibraryEntry } from '../../types';
 import type { FollowedAnime } from '../../types/notifications';
 import { RailItem, useCatalogSection, useGenrePicks } from '../../hooks/useCatalog';
@@ -28,6 +28,32 @@ interface HomeViewProps {
   onWatchTrailer?: (target: TrailerModalTarget) => void;
 }
 
+function useRevealWhenNear(ref: React.RefObject<HTMLDivElement | null>, rootMargin = '500px 0px'): boolean {
+  const [revealed, setRevealed] = useState(() => typeof IntersectionObserver === 'undefined');
+
+  useEffect(() => {
+    if (revealed) return;
+    const node = ref.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setRevealed(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setRevealed(true);
+          observer.disconnect();
+        }
+      },
+      { root: null, rootMargin }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref, revealed, rootMargin]);
+
+  return revealed;
+}
+
 const HomeViewImpl: React.FC<HomeViewProps> = ({
   upNext,
   folders,
@@ -41,10 +67,18 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   onOpenDiscover,
   onWatchTrailer,
 }) => {
-  const season = useCatalogSection('season');
-  const trending = useCatalogSection('trending');
-  const genrePicks = useGenrePicks();
-  const allTime = useCatalogSection('allTime');
+  const trendingRef = useRef<HTMLDivElement | null>(null);
+  const genresRef = useRef<HTMLDivElement | null>(null);
+  const allTimeRef = useRef<HTMLDivElement | null>(null);
+
+  const trendingVisible = useRevealWhenNear(trendingRef);
+  const genresVisible = useRevealWhenNear(genresRef);
+  const allTimeVisible = useRevealWhenNear(allTimeRef);
+
+  const season = useCatalogSection('season', true);
+  const trending = useCatalogSection('trending', trendingVisible);
+  const genrePicks = useGenrePicks(genresVisible);
+  const allTime = useCatalogSection('allTime', allTimeVisible);
 
   const { statusFor } = useLocalStatus(folders, history, userEntries);
 
@@ -162,41 +196,51 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           onSeeMore={handleSeeSeason}
         />
 
-        <CatalogRail
-          title="Trending Now"
-          items={trending.items}
-          loading={trending.loading}
-          emptyHint="Nothing trending right now"
-          onSelect={onSelectCatalogItem}
-          onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
-          statusFor={statusFor}
-          onSeeMore={handleSeeTrending}
-        />
-
-        {visibleGenreRails.map((rail) => (genrePicks.loading || rail.items.length > 0) && (
+        <div ref={trendingRef}>
           <CatalogRail
-            key={rail.genre}
-            title={rail.genre}
-            items={rail.items}
-            loading={genrePicks.loading}
-            emptyHint={`No ${rail.genre.toLowerCase()} anime to show`}
+            title="Trending Now"
+            items={trending.items}
+            loading={trending.loading}
+            emptyHint="Nothing trending right now"
             onSelect={onSelectCatalogItem}
             onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
             statusFor={statusFor}
-            onSeeMore={genreSeeMoreCallbacks.get(rail.genre)}
+            onSeeMore={handleSeeTrending}
           />
-        ))}
+        </div>
 
-        <CatalogRail
-          title="All Time Popular"
-          items={allTime.items}
-          loading={allTime.loading}
-          emptyHint="Nothing to show yet"
-          onSelect={onSelectCatalogItem}
-          onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
-          statusFor={statusFor}
-          onSeeMore={handleSeeAllTime}
-        />
+        <div ref={genresRef}>
+          {(!genresVisible || (genrePicks.loading && visibleGenreRails.length === 0)) ? (
+            <div className="mb-10 h-[340px]" aria-hidden="true" />
+          ) : (
+            visibleGenreRails.map((rail) => (genrePicks.loading || rail.items.length > 0) && (
+              <CatalogRail
+                key={rail.genre}
+                title={rail.genre}
+                items={rail.items}
+                loading={genrePicks.loading}
+                emptyHint={`No ${rail.genre.toLowerCase()} anime to show`}
+                onSelect={onSelectCatalogItem}
+                onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
+                statusFor={statusFor}
+                onSeeMore={genreSeeMoreCallbacks.get(rail.genre)}
+              />
+            ))
+          )}
+        </div>
+
+        <div ref={allTimeRef}>
+          <CatalogRail
+            title="All Time Popular"
+            items={allTime.items}
+            loading={allTime.loading}
+            emptyHint="Nothing to show yet"
+            onSelect={onSelectCatalogItem}
+            onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
+            statusFor={statusFor}
+            onSeeMore={handleSeeAllTime}
+          />
+        </div>
       </div>
     </div>
   );

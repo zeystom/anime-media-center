@@ -80,11 +80,12 @@ async function downloadRatings(): Promise<Record<string, number>> {
   return ratings;
 }
 
-function persistCache(cache: AgeRatingCache): void {
+async function persistCache(cache: AgeRatingCache): Promise<void> {
   const target = cachePath();
   const temporary = `${target}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(cache), 'utf8');
-  fs.renameSync(temporary, target);
+  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  await fs.promises.writeFile(temporary, JSON.stringify(cache), 'utf8');
+  await fs.promises.rename(temporary, target);
 }
 
 function scheduleUpdate(delayMs: number, onUpdated: (ratings: Record<string, number>) => void): void {
@@ -102,7 +103,7 @@ async function refreshAgeRatings(onUpdated: (ratings: Record<string, number>) =>
       const freshRatings = await downloadRatings();
       const changed = JSON.stringify(freshRatings) !== JSON.stringify(currentRatings);
       const checkedAt = Date.now();
-      persistCache({ checkedAt, ratings: freshRatings });
+      await persistCache({ checkedAt, ratings: freshRatings });
       currentRatings = freshRatings;
       lastCheckedAt = checkedAt;
       if (changed) onUpdated(currentRatings);

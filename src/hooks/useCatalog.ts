@@ -162,13 +162,14 @@ async function fetchSectionItems(section: CatalogSection): Promise<RailItem[]> {
  * Loads one catalog rail section. Never throws: failures set `error` and
  * empty the rail. `refresh` re-fetches the same section.
  */
-export function useCatalogSection(section: CatalogSection): CatalogSectionState {
+export function useCatalogSection(section: CatalogSection, enabled = true): CatalogSectionState {
   const [items, setItems] = useState<RailItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     const load = async () => {
       setLoading(true)
@@ -189,7 +190,7 @@ export function useCatalogSection(section: CatalogSection): CatalogSectionState 
     return () => {
       cancelled = true
     }
-  }, [section, refreshTick])
+  }, [section, enabled, refreshTick])
 
   const refresh = useCallback(() => setRefreshTick((t) => t + 1), [])
 
@@ -197,12 +198,13 @@ export function useCatalogSection(section: CatalogSection): CatalogSectionState 
 }
 
 /** Loads the home genre rails; the main process persists a three-day snapshot. */
-export function useGenrePicks(): GenrePicksState {
+export function useGenrePicks(enabled = true): GenrePicksState {
   const [rails, setRails] = useState<GenrePicksState['rails']>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     const load = async () => {
       setLoading(true)
@@ -226,7 +228,7 @@ export function useGenrePicks(): GenrePicksState {
     }
     load()
     return () => { cancelled = true }
-  }, [])
+  }, [enabled])
 
   return { rails, loading, error }
 }

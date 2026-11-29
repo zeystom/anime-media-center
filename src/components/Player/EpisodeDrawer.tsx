@@ -109,7 +109,7 @@ const EpisodeDrawerItem: React.FC<EpisodeItemProps> = ({
               loading="lazy"
             />
             <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded text-[9px] font-bold bg-black/75 text-zinc-300 border border-white/10">
-              {resolveEpisodeBadgeLabel(parsed.episodeLabel, isMovie)}
+              {resolveEpisodeBadgeLabel(parsed.episodeLabel, isMovie, episode.fileName, episode.kitsuTitle, episode.episodeTitle)}
             </span>
           </div>
         )}

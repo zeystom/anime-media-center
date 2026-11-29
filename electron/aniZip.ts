@@ -22,6 +22,7 @@ import { storage } from './storage.ts';
 import { runAniListQuery } from './anilist.ts';
 import { getFribbIndex, lookupFribbIds } from './fribb.ts';
 import { resolveSlotRow, findLateNumberedExtras } from './episodeSlots.ts';
+import { fetchTvMazeEpisodes } from './tvmaze.ts';
 
 const ANI_ZIP_CACHE_NORMALIZER_VERSION = 8;
 
@@ -674,6 +675,41 @@ function writeAiringContext(anilistId: number, snapshot: AiringContextSnapshot):
   } catch {}
 }
 
+function readCatalogDetailsFallback(anilistId: number): {
+  titles: string[];
+  episodeCount: number | null;
+  seasonStartAt: number | null;
+} | null {
+  try {
+    const file = path.join(storage.getMetadataCacheDir(), `catalog_details_${anilistId}.json`);
+    if (!fs.existsSync(file)) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    const data = parsed?.data;
+    if (!data || typeof data !== 'object') return null;
+    const titles = [
+      data.title?.english,
+      data.title?.romaji,
+      data.title?.native,
+      ...(Array.isArray(data.synonyms) ? data.synonyms : []),
+    ].filter((value): value is string => typeof value === 'string' && !!value.trim());
+    const episodeCount =
+      typeof data.episodesCount === 'number' && Number.isInteger(data.episodesCount) && data.episodesCount > 0
+        ? data.episodesCount
+        : null;
+    const year = data.startDate?.year;
+    const month = data.startDate?.month;
+    const day = data.startDate?.day;
+    const seasonStartAt =
+      typeof year === 'number' && typeof month === 'number' && typeof day === 'number'
+        ? Date.UTC(year, month - 1, day)
+        : null;
+    if (titles.length === 0 && episodeCount == null && seasonStartAt == null) return null;
+    return { titles, episodeCount, seasonStartAt };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Fetches the full remote episode list for an AniList ID from ani.zip.
  * Cached in memory and on disk for 7 days (incomplete snapshots for 6 hours),
@@ -1123,6 +1159,30 @@ export function isAniZipCacheFresh(anilistId: number): boolean {
   return !!disk && cacheEntryFresh(disk) && snapshotServeable(disk.episodes, disk.fetchedAt);
 }
 
+/**
+ * Synchronously reads cached cross-mapping IDs (IMDb, TVDB season, MAL) for
+ * OP/ED skip-time lookups without performing any network requests.
+ */
+export function getCachedSkipLookupIds(anilistId: number): {
+  imdbId: string | null;
+  tvdbSeason: number | null;
+  malId: number | null;
+} {
+  const id = Math.trunc(Number(anilistId));
+  if (!Number.isFinite(id) || id <= 0) {
+    return { imdbId: null, tvdbSeason: null, malId: null };
+  }
+  const disk = readDiskCache(id);
+  const artwork = artworkMemoryCache.get(id) ?? null;
+  const contextImdb = readAiringContext(id)?.imdbId ?? null;
+  const fribb = lookupFribbIds(id);
+  return {
+    imdbId: artwork?.imdbId ?? contextImdb ?? fribb?.imdbId ?? null,
+    tvdbSeason: artwork?.tvdbSeason ?? disk?.tvdbSeason ?? null,
+    malId: fribb?.malId ?? null,
+  };
+}
+
 async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: RemoteEpisodesResult) => void): Promise<RemoteEpisodesResult> {
   const id = Math.trunc(Number(anilistId));
   const aniZipCacheAtStart = memoryCache.get(id) ?? readDiskCache(id);
@@ -1189,8 +1249,14 @@ async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: Re
   // (429 storms made every page crawl). Finished titles hold for the full TTL;
   // airing ones refresh exactly at the next airing slot (+ grace).
   const nowMs = Date.now();
+  const notYetReleasedNowAired = !!cachedContext
+    && cachedContext.airedThrough === 0
+    && cachedContext.seasonStartAt != null
+    && nowMs >= cachedContext.seasonStartAt;
   const contextStands = !!cachedContext
+    && !notYetReleasedNowAired
     && cachedContext.streamEpisodes !== null
+    && cachedContext.identityTitles.length > 0
     && (cachedContext.identityEpisodeCount !== null || cachedContext.airedThrough !== null || cachedContext.nextAiringAt !== null)
     && (
       cachedContext.nextAiringAt != null
@@ -1314,6 +1380,25 @@ async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: Re
     }
   }
 
+  if (identity.titles.length === 0) {
+    const detailsFallback = readCatalogDetailsFallback(id);
+    if (detailsFallback) {
+      if (detailsFallback.titles.length > 0) {
+        identity = {
+          titles: detailsFallback.titles,
+          episodeCount: identity.episodeCount ?? detailsFallback.episodeCount,
+          season: identity.season ?? (detailsFallback.titles.map(explicitSeason).find((season) => season != null) ?? null),
+        };
+      }
+      if (aniListCount == null && detailsFallback.episodeCount != null) {
+        aniListCount = detailsFallback.episodeCount;
+      }
+      if (seasonStartAt == null && detailsFallback.seasonStartAt != null) {
+        seasonStartAt = detailsFallback.seasonStartAt;
+      }
+    }
+  }
+
   if (identity.episodeCount == null) {
     const inferredCount = aniListCount ?? (airedThrough == null && nextAiringAt == null && streamEpisodes.size > 0 ? streamEpisodes.size : null);
     if (inferredCount != null) {
@@ -1365,6 +1450,7 @@ async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: Re
   let droppedJunk = 0;
   let droppedWrong = 0;
   let alternateEpisodes: RemoteEpisodeInfo[] = [];
+  let alternateIncludesTvMaze = false;
   let lastPushedJson = '';
   // Set by the last payload build: a schedule slot we know aired (it has an
   // AniList airing time) but could not title. Signals the Kitsu fallback even
@@ -1430,7 +1516,7 @@ async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: Re
     const aniZipCount = aniZipEpisodeCountCache.get(id) ?? null;
     const rowPool = [...scopedAniZip];
     const consumed = new Set<RemoteEpisodeInfo>();
-    const usableAlternate = isAlternateCompatible(alternateEpisodes) ? alternateEpisodes : [];
+    const usableAlternate = (alternateIncludesTvMaze || isAlternateCompatible(alternateEpisodes)) ? alternateEpisodes : [];
     const usableStream = isStreamRebroadcastMismatch(usableAlternate)
       ? new Map<number, { title: string | null; thumbnailUrl: string | null }>()
       : streamEpisodes;
@@ -1439,6 +1525,7 @@ async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: Re
       aniListCount ?? 0,
       aniZipCount ?? 0,
       scopedAniZip.length > 0 ? scopedAniZip[scopedAniZip.length - 1].number : 0,
+      usableAlternate.length > 0 ? usableAlternate[usableAlternate.length - 1].number : 0,
       scheduleByNumber.size > 0 ? Math.max(...scheduleByNumber.keys()) : 0,
       usableStream.size > 0 ? Math.max(...usableStream.keys()) : 0,
     );
@@ -1690,6 +1777,58 @@ async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: Re
   }
 
   await fribbPromise;
+
+  // Stage 8 — TVMaze fallback for titles/previews when ani.zip, Kitsu, and
+  // streaming episodes still leave aired slots missing or untitled (e.g.
+  // freshly premiered Netflix/ONA batch drops not yet crosswalked to AniDB).
+  const beforeTvMaze = buildCurrentPayload();
+  const expectedAiredCount = airedThrough ?? maxEpisode;
+  const needsTvMaze =
+    airedThrough !== 0 &&
+    (beforeTvMaze.episodes.length === 0 ||
+      (expectedAiredCount != null && beforeTvMaze.episodes.filter(hasAired).length < expectedAiredCount) ||
+      beforeTvMaze.episodes.some((episode) => hasAired(episode) && (!episode.title || !episode.thumbnailUrl)));
+  if (needsTvMaze) {
+    const preArtwork = resolveArtworkAndLogo();
+    if (identity.titles.length > 0 || preArtwork.imdbId || preArtwork.tvdbId) {
+      const tvMazeRows = (
+        await fetchTvMazeEpisodes(id, {
+          titles: identity.titles,
+          episodeCount: maxEpisode,
+          season: identity.season,
+          seasonStartAt,
+          imdbId: preArtwork.imdbId,
+          tvdbId: preArtwork.tvdbId,
+        })
+      ).filter(withinTitle);
+      if (tvMazeRows.length > 0) {
+        const baseAlternate = isAlternateCompatible(alternateEpisodes) ? alternateEpisodes : [];
+        const mergedByNumber = new Map<number, RemoteEpisodeInfo>(
+          baseAlternate.map((ep) => [ep.number, { ...ep }]),
+        );
+        for (const tvEp of tvMazeRows) {
+          const existing = mergedByNumber.get(tvEp.number);
+          if (existing) {
+            const synopsis = cleanEpisodeSynopsis(existing.synopsis) || cleanEpisodeSynopsis(tvEp.synopsis);
+            mergedByNumber.set(tvEp.number, {
+              number: existing.number,
+              title: existing.title || tvEp.title,
+              ...(synopsis ? { synopsis } : {}),
+              thumbnailUrl: existing.thumbnailUrl || tvEp.thumbnailUrl,
+              airDate: existing.airDate || tvEp.airDate,
+              runtime: existing.runtime || tvEp.runtime,
+            });
+          } else {
+            mergedByNumber.set(tvEp.number, tvEp);
+          }
+        }
+        alternateEpisodes = Array.from(mergedByNumber.values()).sort((a, b) => a.number - b.number);
+        alternateIncludesTvMaze = true;
+        pushBest();
+      }
+    }
+  }
+
   await kitsuBannerTask;
   if (kitsuBannerUrl === undefined) {
     const finalKitsuId = kitsuIdMemoryCache.get(id) ?? (lookupFribbIds(id)?.kitsuId != null ? String(lookupFribbIds(id)!.kitsuId) : null);

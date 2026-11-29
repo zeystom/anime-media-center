@@ -8,6 +8,9 @@ const __dirname = path.dirname(__filename);
 const startupApp = app as typeof app & {
   __kaikoStartupSplash?: BrowserWindow;
   __kaikoStartupShownAt?: number;
+  __kaikoSplashLoadedApp?: boolean;
+  __kaikoBackendReadyPromise?: Promise<void>;
+  __kaikoMarkBackendReady?: () => void;
   __kaikoUserMinimized?: boolean;
 };
 
@@ -65,7 +68,7 @@ if (!app.requestSingleInstanceLock()) {
       paintWhenInitiallyHidden: true,
       opacity: 0,
       backgroundColor: '#07060a',
-      title: 'Kaiko — Starting',
+      title: 'Kaiko',
       icon,
       autoHideMenuBar: true,
       titleBarStyle: 'hidden',
@@ -73,14 +76,14 @@ if (!app.requestSingleInstanceLock()) {
         preload: path.join(__dirname, 'preload.cjs'),
         nodeIntegration: false,
         contextIsolation: true,
+        webSecurity: false,
         backgroundThrottling: false,
       },
     });
     applyWindowAppDetails(splash, __dirname);
     splash.setMenu(null);
     splash.removeMenu();
-    // Establish the maximized geometry while opacity is 0 and bounds already match
-    // workArea so Chromium never allocates an intermediate 1400x900 DComp surface.
+    // Maximize while opacity is 0 so Windows 11's open/maximize animation finishes invisibly.
     splash.maximize();
 
     startupApp.__kaikoUserMinimized = false;
@@ -95,6 +98,14 @@ if (!app.requestSingleInstanceLock()) {
         height: restoredHeight,
       });
     };
+
+    let markBackendReady!: () => void;
+    const backendReadyPromise = new Promise<void>((resolve) => {
+      markBackendReady = resolve;
+    });
+    startupApp.__kaikoBackendReadyPromise = backendReadyPromise;
+    startupApp.__kaikoMarkBackendReady = markBackendReady;
+    ipcMain.handle('startup:wait-ready', () => backendReadyPromise);
 
     // Register controls before loading the startup page so they remain live
     // even while the heavier application modules are still initializing.
@@ -149,46 +160,70 @@ if (!app.requestSingleInstanceLock()) {
         resolveSplashShown();
         return;
       }
-      // Show while still at opacity 0 so DWM/DirectComposition commits the dark
-      // painted frame to the HWND swapchain before becoming visible.
-      splash.show();
-      setTimeout(() => {
-        if (!splash.isDestroyed()) {
-          if (splash.isMinimized() && !startupApp.__kaikoUserMinimized) splash.restore();
-          splash.setOpacity(1);
-          if (process.platform === 'win32') {
-            splash.setAlwaysOnTop(true);
-            splash.focus();
-            splash.moveTop();
-            splash.setAlwaysOnTop(false);
-          }
-          startupApp.__kaikoStartupShownAt = Date.now();
+      if (!startupApp.__kaikoUserMinimized) {
+        if (!splash.isMaximized()) splash.maximize();
+        if (!splash.isVisible()) splash.show();
+        if (splash.isMinimized()) splash.restore();
+        splash.setOpacity(1);
+        if (process.platform === 'win32') {
+          splash.setAlwaysOnTop(true);
+          splash.focus();
+          splash.moveTop();
+          splash.setAlwaysOnTop(false);
         }
-        resolveSplashShown();
-      }, 120);
+      } else {
+        splash.setOpacity(1);
+      }
+      startupApp.__kaikoStartupShownAt = Date.now();
+      resolveSplashShown();
     };
 
     splash.once('closed', resolveSplashShown);
     const fallbackRevealTimer = setTimeout(revealSplash, 900);
 
-    // This is the app's only native window. Reuse its WebContents for the UI
-    // so startup cannot create a second visible window.
+    // This is the app's only native window. Load index.html directly once so
+    // the inline preboot splash runs uninterrupted on the GPU compositor while
+    // main-process IPC handlers finish initializing in the background.
     try {
-      await splash.loadFile(splashPath);
-      revealSplash();
+      if (process.env.VITE_DEV_SERVER_URL) {
+        await splash.loadURL(process.env.VITE_DEV_SERVER_URL);
+      } else {
+        await splash.loadFile(path.join(__dirname, '../dist/index.html'));
+      }
+      startupApp.__kaikoSplashLoadedApp = true;
     } catch (error) {
-      console.error('[Electron] Could not load startup splash:', error);
-      revealSplash();
+      console.error('[Electron] Could not load app entry directly, falling back to splash:', error);
+      startupApp.__kaikoSplashLoadedApp = false;
+      try {
+        await splash.loadFile(splashPath);
+      } catch (fallbackError) {
+        console.error('[Electron] Could not load fallback startup splash:', fallbackError);
+      }
     }
+
+    // Show while still at opacity 0 so DWM latches the maximized swapchain invisibly
+    // before Chromium commits and settles the dark splash frame.
+    if (!splash.isDestroyed() && !startupApp.__kaikoUserMinimized && !splash.isVisible()) {
+      splash.show();
+    }
+
+    await Promise.race([
+      splash.webContents
+        .executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 60))))')
+        .catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 250)),
+    ]);
+    revealSplash();
     await splashShownPromise;
     clearTimeout(fallbackRevealTimer);
-    await new Promise((resolve) => setTimeout(resolve, 50));
 
-    // Heavy application imports begin only after the dark native window is visible.
+    // Heavy application imports begin only after the painted splash window is visible.
     try {
       await import('./main');
     } catch (error) {
       console.error('[Electron] Failed to start Kaiko:', error);
+    } finally {
+      markBackendReady();
     }
   });
 }

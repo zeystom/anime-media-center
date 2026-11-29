@@ -16,6 +16,9 @@ export interface AniListTitle {
 export interface AniListTag {
   name: string;
   rank: number | null;
+  isMediaSpoiler?: boolean | null;
+  isGeneralSpoiler?: boolean | null;
+  category?: string | null;
 }
 
 export interface AniListNextAiringEpisode {
@@ -132,6 +135,9 @@ const MEDIA_FIELDS_FRAGMENT = `
     tags {
       name
       rank
+      isMediaSpoiler
+      isGeneralSpoiler
+      category
     }
     averageScore
     popularity

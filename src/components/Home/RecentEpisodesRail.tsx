@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Play, Clock3 } from 'lucide-react'
-import type { AnimeFolder, Episode, PlaybackProgress } from '../../types'
+import type { AnimeFolder, Episode, PlaybackProgress, RemoteEpisodesResult } from '../../types'
 import { cleanEpisodeTitle, formatTime, isFolderMovie, resolveEpisodeBadgeLabel } from '../../utils/format'
 import { parseReleaseCore } from '../../lib/releaseParser/regexEngine.ts'
 import { HorizontalScroller } from '../common/HorizontalScroller'
@@ -63,11 +63,32 @@ const RecentEpisodesRailImpl: React.FC<RecentEpisodesRailProps> = ({ folders, hi
   // is fetched once, results merge incrementally, and a content signature
   // skips no-op re-runs.
   const [remoteMeta, setRemoteMeta] = useState<Map<string, RemoteEpisodeMeta>>(new Map());
-  const [enrichVersion, setEnrichVersion] = useState(0);
   const wantedRef = useRef<Map<number, Set<number>>>(new Map());
   const lastSignatureRef = useRef<string>('');
   const pendingIdsRef = useRef<Set<number>>(new Set());
   const enrichedIdsRef = useRef<Set<number>>(new Set());
+
+  const applyRemoteEpisodes = useCallback((anilistId: number, result?: RemoteEpisodesResult | null) => {
+    const numbers = wantedRef.current.get(anilistId);
+    const episodes = result?.episodes ?? [];
+    if (episodes.length > 0) {
+      enrichedIdsRef.current.add(anilistId);
+    }
+    if (!numbers || episodes.length === 0) return;
+    const hits = new Map<string, RemoteEpisodeMeta>();
+    for (const ep of episodes) {
+      if (!numbers.has(ep.number) || (!ep.title && !ep.thumbnailUrl)) continue;
+      hits.set(`${anilistId}:${ep.number}`, { title: ep.title, thumbnailUrl: ep.thumbnailUrl });
+    }
+    if (hits.size > 0) {
+      setRemoteMeta((prev) => {
+        const merged = new Map(prev);
+        for (const [key, value] of hits) merged.set(key, value);
+        return merged;
+      });
+    }
+  }, []);
+
   useEffect(() => {
     const wanted = new Map<number, Set<number>>();
     for (const { folder, episode } of recent) {
@@ -87,43 +108,29 @@ const RecentEpisodesRailImpl: React.FC<RecentEpisodesRailProps> = ({ folders, hi
     lastSignatureRef.current = signature;
     const api = window.electronAPI;
     if (!api?.getRemoteEpisodes || wanted.size === 0) return;
-    for (const [anilistId, numbers] of wanted) {
+    for (const [anilistId] of wanted) {
       if (enrichedIdsRef.current.has(anilistId) || pendingIdsRef.current.has(anilistId)) continue;
       pendingIdsRef.current.add(anilistId);
       void api.getRemoteEpisodes(anilistId)
         .then((result) => {
-          enrichedIdsRef.current.add(anilistId);
-          const hits = new Map<string, RemoteEpisodeMeta>();
-          for (const ep of result?.episodes ?? []) {
-            if (!numbers.has(ep.number) || (!ep.title && !ep.thumbnailUrl)) continue;
-            hits.set(`${anilistId}:${ep.number}`, { title: ep.title, thumbnailUrl: ep.thumbnailUrl });
-          }
-          if (hits.size > 0) {
-            setRemoteMeta((prev) => {
-              const merged = new Map(prev);
-              for (const [key, value] of hits) merged.set(key, value);
-              return merged;
-            });
-          }
+          applyRemoteEpisodes(anilistId, result);
         })
         .catch(() => {})
         .finally(() => {
           pendingIdsRef.current.delete(anilistId);
         });
     }
-  }, [recent, enrichVersion]);
+  }, [recent, applyRemoteEpisodes]);
   // The episodes pipeline may answer the first request with a fast placeholder
-  // (slow upstream) — when its background run lands, refetch that id.
+  // (slow upstream) — when its background run lands, apply the payload directly.
   useEffect(() => {
     const api = window.electronAPI;
     if (!api?.onRemoteEpisodesUpdated) return;
-    return api.onRemoteEpisodesUpdated((anilistId) => {
+    return api.onRemoteEpisodesUpdated((anilistId, result) => {
       if (!wantedRef.current.has(anilistId)) return;
-      enrichedIdsRef.current.delete(anilistId);
-      lastSignatureRef.current = '';
-      setEnrichVersion((version) => version + 1);
+      applyRemoteEpisodes(anilistId, result);
     });
-  }, []);
+  }, [applyRemoteEpisodes]);
 
   if (recent.length === 0) return null
 
@@ -140,10 +147,10 @@ const RecentEpisodesRailImpl: React.FC<RecentEpisodesRailProps> = ({ folders, hi
         <span className="font-mono text-[10px] text-zinc-500">{recent.length} episodes</span>
       </div>
 
-      <HorizontalScroller label="Recently watched episodes" className="flex gap-4 overflow-x-auto pb-3">
+      <HorizontalScroller label="Recently watched episodes" className="-mt-2 flex gap-4 overflow-x-auto pb-3 pt-2">
         {recent.map(({ folder, episode, progress }) => {
           const isMovie = isFolderMovie(folder)
-          const badgeLabel = resolveEpisodeBadgeLabel(episode.episodeNumber, isMovie)
+          const badgeLabel = resolveEpisodeBadgeLabel(episode.episodeNumber, isMovie, episode.fileName, episode.kitsuTitle, episode.episodeTitle, folder.canonicalTitle || folder.folderName)
           const episodeNum = parseReleaseCore(episode.fileName).episodeNumbers[0]
           const remote = folder.anilistId != null && Number.isInteger(episodeNum)
             ? remoteMeta.get(`${folder.anilistId}:${episodeNum}`)
@@ -173,16 +180,19 @@ const RecentEpisodesRailImpl: React.FC<RecentEpisodesRailProps> = ({ folders, hi
             <button key={episode.filePath} onClick={() => onPlay(episode, progress.currentTime)} className="recent-episode-card group w-[250px] shrink-0 overflow-hidden rounded-2xl border border-white/[0.08] bg-[#171320]/90 text-left shadow-lg shadow-black/20 transition hover:-translate-y-1 hover:border-rose-300/30 hover:shadow-rose-950/20">
               <div className="relative aspect-video overflow-hidden bg-zinc-950">
                 {image && <img src={image} alt="" draggable={false} loading="lazy" decoding="async" fetchPriority="low" className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/70 to-transparent" />
                 <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition group-hover:bg-black/30">
-                  <span className="flex h-11 w-11 scale-90 items-center justify-center rounded-full bg-rose-500 text-white opacity-0 shadow-[0_0_24px_rgba(244,63,94,0.45)] transition group-hover:scale-100 group-hover:opacity-100"><Play className="ml-0.5 h-4 w-4 fill-current" /></span>
+                  <span className="flex h-11 w-11 scale-90 items-center justify-center rounded-full bg-[linear-gradient(135deg,#FF1E6D_0%,#A31246_100%)] text-white opacity-0 shadow-[0_0_24px_rgba(244,63,94,0.45)] transition group-hover:scale-100 group-hover:opacity-100"><Play className="ml-0.5 h-4 w-4 fill-current" /></span>
                 </div>
-                <span className="absolute left-2.5 top-2.5 rounded-md border border-white/10 bg-black/85 px-2 py-1 font-mono text-[10px] font-bold text-white">{badgeLabel}</span>
-                <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15"><div className="h-full bg-gradient-to-r from-rose-500 to-cyan-300" style={{ width: `${percent}%` }} /></div>
+                <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-1.5">
+                  <span className="kchip"><span className="kchip-dot text-rose-400" />{badgeLabel}</span>
+                  {duration > 0 && <span className="kchip"><span className="kchip-num">{formatTime(progress.currentTime)} / {formatTime(duration)}</span></span>}
+                </div>
+                <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/10"><div className="h-full bg-gradient-to-r from-rose-600 to-pink-300" style={{ width: `${percent}%` }} /></div>
               </div>
-              <div className="recent-episode-body px-3.5 py-2.5">
-                <p className="truncate text-xs font-bold text-zinc-100" title={seriesTitle}>{seriesTitle}</p>
-                <p className="recent-episode-sub mt-1 truncate text-[11px] text-zinc-400" title={episodeTitle}>{episodeTitle}</p>
-                <p className="recent-episode-meta mt-2 flex items-center gap-1.5 font-mono text-[10px] text-zinc-500"><Clock3 className="h-3 w-3" />{formatTime(progress.currentTime)}{duration > 0 ? ` / ${formatTime(duration)}` : ''}</p>
+              <div className="recent-episode-body px-3 py-2">
+                <p className="ep-meta flex items-center gap-1.5 truncate"><span className="ep-kicker truncate !tracking-[0.12em]" title={seriesTitle}>{seriesTitle}</span></p>
+                <p className="recent-episode-sub ep-title mt-0.5 truncate" title={episodeTitle}>{episodeTitle}</p>
               </div>
             </button>
           )
