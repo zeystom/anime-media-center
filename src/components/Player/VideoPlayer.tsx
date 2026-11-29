@@ -364,36 +364,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return fromFolder || '';
   }, [animeTitle, folder, parsed.seriesTitle, folderPath]);
 
-  // Full formatted episode title for top header and tooltip
-  const fullPlayerTitle = useMemo(() => {
-    const formattedEpTitle = formatEpisodeDisplayTitle(
-      parsed.displayTitle,
-      episode.kitsuTitle || episode.episodeTitle
-    );
-    const series = effectiveAnimeTitle || parsed.seriesTitle;
-    if (series && formattedEpTitle) {
-      return `${series} — ${formattedEpTitle}`;
-    }
-    return series || formattedEpTitle || episode.fileName;
-  }, [
-    effectiveAnimeTitle,
-    parsed.seriesTitle,
-    parsed.displayTitle,
-    episode.kitsuTitle,
-    episode.episodeTitle,
-    episode.fileName,
-  ]);
-
-  const episodeHeading = useMemo(
-    () => formatEpisodeDisplayTitle(parsed.displayTitle, episode.kitsuTitle || episode.episodeTitle),
-    [parsed.displayTitle, episode.kitsuTitle, episode.episodeTitle]
-  );
-
   // Remote episodes enrichment when anilistId is available
   const [remoteEpisodes, setRemoteEpisodes] = useState<Map<number, { title: string | null; thumbnailUrl: string | null }>>(new Map());
   const anilistId = folder?.anilistId;
 
   useEffect(() => {
+    setRemoteEpisodes(new Map());
     if (!anilistId) return;
     const api = window.electronAPI;
     if (!api?.getRemoteEpisodes) return;
@@ -426,6 +402,43 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       unsub?.();
     };
   }, [anilistId]);
+
+  const currentEpisodeNumber = useMemo(() => {
+    const p = parseReleaseCore(episode.fileName);
+    const parsedNum = p.episodeNumber ?? p.episodeNumbers[0];
+    if (typeof parsedNum === 'number' && Number.isFinite(parsedNum)) return parsedNum;
+    const fallback = episode.episodeNumber ? parseInt(episode.episodeNumber.replace(/\D/g, ''), 10) : NaN;
+    return Number.isFinite(fallback) ? fallback : null;
+  }, [episode.fileName, episode.episodeNumber]);
+
+  const effectiveOfficialEpisodeTitle = useMemo(() => {
+    const remoteTitle = currentEpisodeNumber != null ? remoteEpisodes.get(currentEpisodeNumber)?.title : null;
+    return remoteTitle || episode.kitsuTitle || episode.episodeTitle;
+  }, [currentEpisodeNumber, remoteEpisodes, episode.kitsuTitle, episode.episodeTitle]);
+
+  // Full formatted episode title for top header and tooltip
+  const fullPlayerTitle = useMemo(() => {
+    const formattedEpTitle = formatEpisodeDisplayTitle(
+      parsed.displayTitle,
+      effectiveOfficialEpisodeTitle
+    );
+    const series = effectiveAnimeTitle || parsed.seriesTitle;
+    if (series && formattedEpTitle) {
+      return `${series} — ${formattedEpTitle}`;
+    }
+    return series || formattedEpTitle || episode.fileName;
+  }, [
+    effectiveAnimeTitle,
+    parsed.seriesTitle,
+    parsed.displayTitle,
+    effectiveOfficialEpisodeTitle,
+    episode.fileName,
+  ]);
+
+  const episodeHeading = useMemo(
+    () => formatEpisodeDisplayTitle(parsed.displayTitle, effectiveOfficialEpisodeTitle),
+    [parsed.displayTitle, effectiveOfficialEpisodeTitle]
+  );
 
   // Video metadata & latest settings ref (avoids reloading FFmpeg stream when settings change)
   const [metadata, setMetadata] = useState<VideoMetadata | null>(null);

@@ -38,17 +38,10 @@ if (!token) {
   process.exit(1);
 }
 
-const RELEASE_BODY = `## Kaiko ${VERSION} — Glass UI Redesign, Cold-Start Speedups, Spoiler-Blurred Tags & Episode Range Navigator
+const RELEASE_BODY = `## Kaiko ${VERSION} — Player Header Episode Title Fix
 
-### What's New
-- **Redesigned Startup Splash Screen & Seamless Reveal:** Wave-inspired animated Kaiko splash (\`index.html\`, \`bootstrap.ts\`, \`StartupReveal.tsx\`) with smooth zero-frame GPU motion, unified window controls, and no initial white flash or reload flicker.
-- **Cold-Start Performance Optimizations (First 10–15s):** Stale-while-revalidate catalog caching with async compact disk writes; lazy below-the-fold Home rails via \`IntersectionObserver\` + \`content-visibility: auto\`; staggered background startup jobs (P2P engine, Fribb index, updater, age-ratings refresh, cache cleanup); parallel startup hydration and lazy-loaded age-ratings chunk.
-- **Unified Kaiko Glass UI Redesign:**
-  - **Home Hero & Recently Watched:** Cleaned up hero banner (removed redundant \`Up Next\` pill and \`Watch Trailer\` button, refined \`Space Grotesk\` typography and sleek 4px progress bar), moved Recently Watched badges cleanly to the bottom corners with category-aware labels (\`OVA\`, \`OAD\`, \`ONA\`, \`Movie\`, \`Special\`, \`Recap\`, \`PV\`, \`NCOP\`, \`NCED\`), fixed hover top-edge clipping, and auto-updated cached episode titles.
-  - **Library:** Consolidated cluttered poster badges into one calm glass chip (\`Dub Sub | Dub\` / list status) and compact top-right status icons, moved rating & watch progress to the bottom line, and fixed hover preview card transition animations when switching directly between anime.
-  - **Anime Overview & Episode Cards:** Deduplicated & restyled meta/local/release chips into unified Kaiko glass pills, aligned hero layout so \`MY LIST\` and action buttons stay balanced on long descriptions/titles, redesigned compact episode cards with smart status kickers (\`UPCOMING\`, \`DOWNLOADED\`, \`WATCHED\`, \`NOT DOWNLOADED\`) when titles are missing, and added a 2-tier **Episode Range Navigator** (100-episode chapters + 20-episode sub-ranges + live episode \`# / title\` search) for long-running anime.
-- **Expanded Genres & Spoiler-Blurred Tags:** Added AniList tag metadata (\`isMediaSpoiler\`, \`isGeneralSpoiler\`, \`category\`, \`rank\`) to Anime Overview as a dedicated second row with hover-to-peek and click-to-reveal spoiler blur, plus expanded Discover's filter into structured **Demographics**, **Settings & Worlds**, and **Themes & Subgenres** groups (75+ tags).
-- **Episode Metadata, Skip Times & Player Fixes:** Added TVMaze episode metadata fallback & IntroDB skip-time support and fixed the player episode drawer shadow vignette when closed.
+### What's Fixed
+- **Video Player Header Title:** Fixed an issue where the player's top-left corner and loading caption showed only generic \`Episode N\` instead of the episode title (e.g. \`Episode 2 — Sapphire Berry\`) even though remote episode titles were already loaded in the Episode Drawer. The player header now uses the same remote episode metadata pipeline (\`getRemoteEpisodes\` + live background updates) and clears stale titles when switching shows.
 
 ---
 ### Assets included
