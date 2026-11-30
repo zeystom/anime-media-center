@@ -1907,6 +1907,8 @@ export interface HeroBannerSources {
   tvdbSeasonBannerUrl: string | null;
   aniListBannerUrl: string | null;
   posterUrl: string | null;
+  logoUrl?: string | null;
+  fallbackLogoUrl?: string | null;
 }
 
 const HERO_BANNERS_CACHE_FILE = 'hero_banners_v2.json';
@@ -2120,12 +2122,21 @@ async function fetchTvdbSeasonBackground(tvdbId: string, tvdbSeason: number): Pr
 export async function getFastHeroBannerSources(anilistId: number): Promise<HeroBannerSources> {
   const id = Math.trunc(Number(anilistId));
   if (!Number.isFinite(id) || id <= 0) {
-    return { bannerUrl: null, fallbackBannerUrl: null, kitsuBannerUrl: null, tvdbSeasonBannerUrl: null, aniListBannerUrl: null, posterUrl: null };
+    return {
+      bannerUrl: null,
+      fallbackBannerUrl: null,
+      kitsuBannerUrl: null,
+      tvdbSeasonBannerUrl: null,
+      aniListBannerUrl: null,
+      posterUrl: null,
+      logoUrl: null,
+      fallbackLogoUrl: null,
+    };
   }
 
   readDiskCache(id);
   const cachedContext = readAiringContext(id);
-  if (!artworkMemoryCache.has(id)) {
+  if (!artworkMemoryCache.get(id)?.imdbId) {
     try { await getFribbIndex(); } catch {}
   }
 
@@ -2152,11 +2163,18 @@ export async function getFastHeroBannerSources(anilistId: number): Promise<HeroB
     : Promise.resolve();
 
   // Only hit ani.zip on cold cache (or when upgraded anizip cache has no tvdbSeason yet).
-  const aniZipTask = (!tvdbBannerUrl && !ownImdbId)
+  const needsLogoLookup = !ownImdbId && !memArt?.clearLogoUrl && !cachedContext?.clearLogoUrl;
+  let aniZipRaceTimer: ReturnType<typeof setTimeout> | null = null;
+  const aniZipTask = ((!tvdbBannerUrl && !ownImdbId) || needsLogoLookup)
     ? Promise.race([
         fetchAniZipMappings(id).catch(() => []),
-        new Promise<never>((resolve) => setTimeout(() => resolve([] as never), 1500)),
-      ])
+        new Promise<never>((resolve) => {
+          aniZipRaceTimer = setTimeout(() => resolve([] as never), 1500);
+          aniZipRaceTimer.unref?.();
+        }),
+      ]).finally(() => {
+        if (aniZipRaceTimer) clearTimeout(aniZipRaceTimer);
+      })
     : resolvedTvdbSeason == null && !freshSeasonMeta
       ? fetchAniZipTvdbSeasonMeta(id).then((meta) => {
           if (!resolvedTvdbId && meta.tvdbId) resolvedTvdbId = meta.tvdbId;
@@ -2186,13 +2204,25 @@ export async function getFastHeroBannerSources(anilistId: number): Promise<HeroB
 
   let tvdbSeasonBannerUrl: string | null = null;
   if (resolvedTvdbId && resolvedTvdbSeason != null && resolvedTvdbSeason > 0) {
+    let seasonBgTimer: ReturnType<typeof setTimeout> | null = null;
     tvdbSeasonBannerUrl = await Promise.race([
       fetchTvdbSeasonBackground(resolvedTvdbId, resolvedTvdbSeason),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800)),
-    ]);
+      new Promise<null>((resolve) => {
+        seasonBgTimer = setTimeout(() => resolve(null), 1800);
+        seasonBgTimer.unref?.();
+      }),
+    ]).finally(() => {
+      if (seasonBgTimer) clearTimeout(seasonBgTimer);
+    });
   }
 
   const metahubBgUrl = metahubBannerUrl(finalImdbId);
+  const relatedFribbImdb = (cachedContext?.relatedAnimeIds || [])
+    .map((relId) => lookupFribbIds(relId)?.imdbId)
+    .find((candidate): candidate is string => !!candidate) ?? null;
+  const logoImdbId = finalImdbId ?? relatedFribbImdb ?? null;
+  const clearLogoUrl = refreshedMem?.clearLogoUrl ?? cachedContext?.clearLogoUrl ?? null;
+  const metahubLogo = metahubLogoUrl(logoImdbId);
 
   return {
     bannerUrl: metahubBgUrl ?? tvdbBannerUrl ?? null,
@@ -2201,5 +2231,7 @@ export async function getFastHeroBannerSources(anilistId: number): Promise<HeroB
     tvdbSeasonBannerUrl,
     aniListBannerUrl,
     posterUrl: refreshedMem?.posterUrl ?? cachedContext?.posterUrl ?? null,
+    logoUrl: metahubLogo ?? clearLogoUrl ?? null,
+    fallbackLogoUrl: metahubLogo && clearLogoUrl ? clearLogoUrl : null,
   };
 }

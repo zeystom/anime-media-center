@@ -3,8 +3,10 @@ import { Check, CheckCircle2, Clock3, Download, Film, Pause, Play, Subtitles, Tr
 import { DownloadFolderMenu } from '../common/DownloadFolderMenu'
 import type { Episode, PlaybackProgress, TorrentJob } from '../../types'
 import { formatRelativeAirDate, formatTime } from '../../utils/format'
+import { resolveEpisodeSubtitleBadge } from '../../utils/mediaBadges'
 import { parseReleaseCore } from '../../lib/releaseParser/regexEngine.ts'
 import { DownloadActionButton } from '../common/DownloadActionButton'
+import { FadeImage } from '../common/FadeImage'
 import { PLACEHOLDER_EPISODE_IMAGE } from '../../utils/assets'
 
 export interface EpisodeRowProps {
@@ -105,15 +107,22 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
   // Relative airing time ("in 6 days" / "23 hours ago"), the ongoing-title
   // equivalent of AniList's episode list. Falls back to the absolute date.
   const relativeAir = useMemo(() => formatRelativeAirDate(airDate), [airDate])
+  const subBadge = useMemo(() => resolveEpisodeSubtitleBadge(local), [local])
 
   return (
     <article className={`episode-card group relative rounded-2xl border bg-elevated shadow-sm transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/30 ${isFeatureFilm ? 'overflow-visible grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_1.15fr]' : 'overflow-hidden'} ${downloadActive ? 'border-rose-400/30' : 'border-white/[0.08] hover:border-white/15'}`}>
       <div className={`relative aspect-video overflow-hidden bg-zinc-950 ${isFeatureFilm ? 'rounded-t-2xl sm:rounded-l-2xl sm:rounded-tr-none sm:aspect-auto sm:min-h-[250px]' : ''}`}>
         {activeThumbnail && !imgError ? (
-          <img src={activeThumbnail} alt="" loading="lazy" onError={() => {
-            if (activeThumbnail === thumbnailUrl && fallbackThumbnailUrl && fallbackThumbnailUrl !== thumbnailUrl) setActiveThumbnail(fallbackThumbnailUrl)
-            else setImgError(true)
-          }} className={`h-full w-full object-cover transition duration-300 ${!downloaded || downloadActive ? 'scale-105 blur-sm brightness-50' : 'group-hover:scale-105'}`} />
+          <FadeImage
+            src={activeThumbnail}
+            alt=""
+            loading="lazy"
+            onError={() => {
+              if (activeThumbnail === thumbnailUrl && fallbackThumbnailUrl && fallbackThumbnailUrl !== thumbnailUrl) setActiveThumbnail(fallbackThumbnailUrl)
+              else setImgError(true)
+            }}
+            className={`h-full w-full object-cover ${!downloaded || downloadActive ? 'scale-105 blur-sm brightness-50' : 'group-hover:scale-105'}`}
+          />
         ) : (
           <div className="relative flex h-full w-full items-center justify-center bg-[#0e0915] overflow-hidden">
             <img
@@ -179,13 +188,13 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
           <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-black/50"><div className={`h-full ${playbackProgress.completed ? 'bg-emerald-400' : 'bg-gradient-to-r from-rose-600 to-pink-300'}`} style={{ width: `${watchedPercent}%` }} /></div>
         )}
 
-        {!isFeatureFilm && (playbackProgress?.currentTime || local?.duration || local?.hasWhisperSrt || local?.hasExternalSrt || local?.hasEmbeddedDubtitles || local?.hasEmbeddedSubtitles) && (
+        {!isFeatureFilm && (playbackProgress?.currentTime || local?.duration || subBadge) && (
           <div className="pointer-events-none absolute left-2.5 top-2.5 z-10 flex max-w-[calc(100%-3rem)]">
-            <span className="kchip">
-              {(local?.hasWhisperSrt || local?.hasEmbeddedDubtitles || local?.hasEmbeddedSubtitles || local?.hasExternalSrt) && (
+            <span className="kchip" title={subBadge?.tooltip}>
+              {subBadge && (
                 <>
-                  <span className={`kchip-dot ${local.hasWhisperSrt ? 'text-indigo-300' : local.hasEmbeddedDubtitles ? 'text-fuchsia-300' : 'text-emerald-300'}`} />
-                  {local.hasWhisperSrt ? 'AI Sub' : local.hasEmbeddedDubtitles ? 'Dub Sub' : local.hasEmbeddedSubtitles ? 'Sub' : 'Ext Sub'}
+                  <span className={`kchip-dot ${subBadge.dotClass}`} />
+                  {subBadge.label}
                   {(playbackProgress?.currentTime || local?.duration) ? <span className="kchip-sep" /> : null}
                 </>
               )}
@@ -210,7 +219,7 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
           <h3 className="mt-4 text-2xl font-black tracking-tight text-white sm:text-3xl" title={displayTitle}>Full movie</h3>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-zinc-400">
             {filmDuration > 0 && <span className="inline-flex items-center gap-1.5"><Clock3 className="h-3.5 w-3.5" />{formatTime(filmDuration)}</span>}
-            {(local?.hasEmbeddedDubtitles || local?.hasEmbeddedSubtitles) && <span className="inline-flex items-center gap-1.5"><Subtitles className="h-3.5 w-3.5" />{local.hasEmbeddedDubtitles ? 'Dubtitles + subtitles' : 'Subtitles included'}</span>}
+            {(local?.hasEmbeddedDubtitles || local?.hasEmbeddedSubtitles) && <span className="inline-flex items-center gap-1.5" title={subBadge?.tooltip}><Subtitles className="h-3.5 w-3.5" />{local.hasEmbeddedDubtitles ? 'Subtitles included (CC/SDH)' : 'Subtitles included'}</span>}
             {playbackProgress && filmCurrentTime > 0 && <span className="font-mono text-zinc-300">{formatTime(filmCurrentTime)} watched</span>}
           </div>
 

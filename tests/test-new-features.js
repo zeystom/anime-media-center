@@ -91,10 +91,10 @@ const {
   TaskbarProgressController,
   isWindowBackgrounded,
   createDesktopNotifier,
-} = await import('./electron/taskbarAndNotifications.ts');
-const { normalizeMedia, getAnimeTrailer } = await import('./electron/catalog.ts');
-const { LocalStreamServer } = await import('./electron/server.ts');
-const { classifyRelease } = await import('./src/lib/releaseParser/releaseClassification.ts');
+} = await import('../electron/taskbarAndNotifications.ts');
+const { normalizeMedia, getAnimeTrailer } = await import('../electron/catalog.ts');
+const { LocalStreamServer } = await import('../electron/server.ts');
+const { classifyRelease } = await import('../src/lib/releaseParser/releaseClassification.ts');
 const {
   stripHtmlDescription,
   formatSeasonLabel,
@@ -102,7 +102,12 @@ const {
   computeHoverCardPosition,
   computeAbsoluteHoverCardPosition,
   normalizeWheelDelta,
-} = await import('./src/utils/hoverCard.ts');
+} = await import('../src/utils/hoverCard.ts');
+const {
+  resolveMediaBadge,
+  resolveFolderMediaBadge,
+  resolveEpisodeSubtitleBadge,
+} = await import('../src/utils/mediaBadges.ts');
 
 let passCount = 0;
 let failCount = 0;
@@ -509,6 +514,77 @@ try {
     );
     assert.strictEqual(absEdge.left, 1265 - card.width - 12);
     assert.strictEqual(absEdge.top, 2400 - card.height - 8);
+  });
+
+  await runCase('mediaBadges consolidates overlapping dub/sub flags cleanly without duplicate labels across all 32 permutations', async () => {
+    const allowedLabels = new Set(['Dub + AI Sub', 'Dub + CC', 'Dub + Sub', 'Dub', 'AI Sub', 'CC', 'Sub']);
+    const allowedShortLabels = new Set(['DUB + AI SUB', 'DUB + CC', 'DUB + SUB', 'DUB', 'AI SUB', 'CC', 'SUB']);
+
+    for (let mask = 0; mask < 32; mask += 1) {
+      const flags = {
+        hasDubAudio: Boolean(mask & 16),
+        hasWhisperSrt: Boolean(mask & 8),
+        hasEmbeddedDubtitles: Boolean(mask & 4),
+        hasExternalSrt: Boolean(mask & 2),
+        hasEmbeddedSubtitles: Boolean(mask & 1),
+      };
+      const badge = resolveMediaBadge(flags);
+      const anySub = flags.hasWhisperSrt || flags.hasEmbeddedDubtitles || flags.hasExternalSrt || flags.hasEmbeddedSubtitles;
+
+      if (!flags.hasDubAudio && !anySub) {
+        assert.strictEqual(badge, null);
+        continue;
+      }
+
+      assert.ok(badge, `Expected non-null badge for mask ${mask}`);
+      assert.ok(allowedLabels.has(badge.label), `Unexpected label: ${badge.label}`);
+      assert.ok(allowedShortLabels.has(badge.shortLabel), `Unexpected shortLabel: ${badge.shortLabel}`);
+      assert.ok(!badge.label.includes('Dub Sub') && !badge.label.includes('Ext Sub'));
+      if (flags.hasWhisperSrt) assert.ok(badge.tooltip.includes('Whisper AI (.whisper.srt)'));
+      if (flags.hasEmbeddedDubtitles) assert.ok(badge.tooltip.includes('dub-synced CC/SDH'));
+      if (flags.hasExternalSrt) assert.ok(badge.tooltip.includes('external .srt'));
+      if (flags.hasEmbeddedSubtitles) assert.ok(badge.tooltip.includes('embedded'));
+    }
+
+    // Fool Night regression check: hasDubAudio + dubtitles + embedded subtitles -> single "Dub + CC" / "DUB + CC"
+    const foolNightBadge = resolveFolderMediaBadge({
+      hasDubAudio: true,
+      hasEmbeddedDubtitles: true,
+      hasEmbeddedSubtitles: true,
+      hasDubtitlesCount: 12,
+      hasSubtitlesCount: 12,
+      hasExtSubCount: 0,
+      hasWhisperCount: 0,
+    });
+    assert.strictEqual(foolNightBadge?.label, 'Dub + CC');
+    assert.strictEqual(foolNightBadge?.shortLabel, 'DUB + CC');
+    assert.strictEqual(foolNightBadge?.tone, 'cc');
+    assert.strictEqual(foolNightBadge?.hasCcSub, true);
+    assert.ok(foolNightBadge?.tooltip.includes('dub-synced CC/SDH'));
+    assert.ok(foolNightBadge?.tooltip.includes('embedded'));
+
+    // K-ON! Season 2 contrast check: hasDubAudio + regular JP subs only (no dubtitles) -> "Dub + Sub" / "DUB + SUB"
+    const kOnBadge = resolveFolderMediaBadge({
+      hasDubAudio: true,
+      hasEmbeddedDubtitles: false,
+      hasEmbeddedSubtitles: true,
+      hasDubtitlesCount: 0,
+      hasSubtitlesCount: 26,
+      hasExtSubCount: 0,
+      hasWhisperCount: 0,
+    });
+    assert.strictEqual(kOnBadge?.label, 'Dub + Sub');
+    assert.strictEqual(kOnBadge?.shortLabel, 'DUB + SUB');
+    assert.strictEqual(kOnBadge?.tone, 'dub');
+    assert.strictEqual(kOnBadge?.hasCcSub, false);
+
+    // Episode-level badges distinguish AI Sub, CC dubtitles, and regular Sub without repeating Dub
+    const epCcBadge = resolveEpisodeSubtitleBadge({ hasEmbeddedDubtitles: true });
+    assert.strictEqual(epCcBadge?.label, 'CC');
+    assert.strictEqual(epCcBadge?.tone, 'cc');
+    assert.strictEqual(resolveEpisodeSubtitleBadge({ hasExternalSrt: true })?.label, 'Sub');
+    assert.strictEqual(resolveEpisodeSubtitleBadge({ hasWhisperSrt: true, hasEmbeddedDubtitles: true })?.label, 'AI Sub');
+    assert.strictEqual(resolveEpisodeSubtitleBadge(undefined), null);
   });
 } finally {
   globalThis.fetch = originalFetch;

@@ -1,6 +1,7 @@
 import React from 'react'
 import { ArrowDownToLine, Check, HardDrive } from 'lucide-react'
 import type { LocalBadgeState } from '../../hooks/useLocalStatus'
+import { resolveMediaBadge } from '../../utils/mediaBadges'
 
 export interface StatusBadgesProps {
   state: LocalBadgeState
@@ -9,12 +10,13 @@ export interface StatusBadgesProps {
 }
 
 const PILL_BASE = 'inline-flex items-center gap-1 rounded-full font-bold uppercase tracking-wide glass-pill'
+const LEGACY_MEDIA_BADGES = new Set(['Sub', 'Dub Sub', 'Ext Sub', 'AI Sub', 'Dub'])
 
 /**
  * Row of micro-pills summarizing local + user-list state for one title:
- * downloading progress, on-PC episode counts, watched marker and release
- * badges (Ext Sub / Dub Sub / Sub / Movie). Only meaningful pills render; an
- * empty state renders nothing at all.
+ * downloading progress, on-PC episode counts, watched marker, consolidated
+ * audio/subtitle pill (`DUB`, `SUB`, `DUB + SUB`, `CC`, `DUB + CC`, `AI SUB`, `DUB + AI SUB`),
+ * and Movie tag. Only meaningful pills render; an empty state renders nothing.
  */
 export const StatusBadges: React.FC<StatusBadgesProps> = ({ state, size = 'md', className = '' }) => {
   if (!state) return null
@@ -64,20 +66,21 @@ export const StatusBadges: React.FC<StatusBadgesProps> = ({ state, size = 'md', 
     )
   }
 
-  if (state.hasDubAudio) {
+  const mediaBadge = state.mediaBadge ?? (state.hasDubAudio ? resolveMediaBadge({ hasDubAudio: true }) : null)
+  if (mediaBadge) {
     pills.push(
       <span
-        key="dub"
-        title="Dubbed audio track available locally"
-        className={`${PILL_BASE} ${pillSize} text-emerald-300`}
+        key="media-tracks"
+        title={mediaBadge.tooltip}
+        className={`${PILL_BASE} ${pillSize} ${mediaBadge.pillClass}`}
       >
-        <span>DUB</span>
+        <span>{mediaBadge.shortLabel}</span>
       </span>
     )
   }
 
   for (const badge of Array.from(new Set(state.releaseBadges || []))) {
-    if (!badge) continue
+    if (!badge || LEGACY_MEDIA_BADGES.has(badge)) continue
     pills.push(
       <span
         key={`release-${badge}`}

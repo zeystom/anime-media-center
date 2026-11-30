@@ -162,6 +162,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('metadata:remote-episodes-updated', handler);
     return () => ipcRenderer.removeListener('metadata:remote-episodes-updated', handler);
   },
+  onCatalogUpdated: (callback: (event: import('./catalog').CatalogUpdateEvent) => void) => {
+    const handler = (_event: any, payload: import('./catalog').CatalogUpdateEvent) => callback(payload);
+    ipcRenderer.on('catalog:updated', handler);
+    return () => ipcRenderer.removeListener('catalog:updated', handler);
+  },
   warmRemoteEpisodes: (anilistId: number) => {
     ipcRenderer.send('metadata:remote-episodes-warm', anilistId);
   },

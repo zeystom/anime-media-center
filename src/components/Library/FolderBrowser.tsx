@@ -4,9 +4,11 @@ import { AnimeFolder, PlaybackProgress, UserLibraryEntry, UserListStatus } from 
 import type { FavouriteAnime, FollowedAnime, LibraryCollectionFilter } from '../../types/notifications';
 import { cleanSeriesTitle, formatFileSize, isFolderMovie } from '../../utils/format';
 import { GlassSelect } from '../common/GlassSelect';
+import { FadeImage } from '../common/FadeImage';
 import {
   AnimeHoverCardPortal,
   isPointerOverElement,
+  isPrimaryPointerDown,
   preloadHoverBanner,
   registerHoverCardAnchor,
   registerPendingHoverCancel,
@@ -14,6 +16,7 @@ import {
   syncPointerPosition,
 } from '../common/AnimeHoverCard';
 import { isScrollActive } from '../../utils/scrollState';
+import { resolveFolderMediaBadge } from '../../utils/mediaBadges';
 import type { TrailerModalTarget } from '../common/TrailerModal';
 
 interface FolderBrowserProps {
@@ -175,9 +178,14 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   }, [clearHoverTimers]);
 
   const closeHoveredFolderImmediate = useCallback(() => {
+    if (libraryWarmTimerRef.current != null) {
+      window.clearTimeout(libraryWarmTimerRef.current);
+      libraryWarmTimerRef.current = null;
+    }
     clearHoverTimers();
     setHoveredFolderOpen(false);
     setHoveredFolderState(null);
+    setExitingFolderState(null);
   }, [clearHoverTimers]);
 
   const handleHoverFolderExited = useCallback(() => {
@@ -210,6 +218,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       delayMs: number,
     ) => {
       cancelHoverClose();
+      if (isPrimaryPointerDown()) return;
       if (isScrollActive()) {
         scheduleScrollSettleHoverCheck(160);
         return;
@@ -229,7 +238,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       if (hoverOpenTimerRef.current != null) window.clearTimeout(hoverOpenTimerRef.current);
       hoverOpenTimerRef.current = window.setTimeout(() => {
         hoverOpenTimerRef.current = null;
-        if (!isScrollActive() && isPointerOverElement(anchorEl)) {
+        if (!isPrimaryPointerDown() && !isScrollActive() && isPointerOverElement(anchorEl)) {
           // Hand the previous preview to its own portal so it plays the exit
           // animation while the new one plays its enter animation.
           const previous = hoveredFolderStateRef.current;
@@ -654,6 +663,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                     key={folder.folderPath}
                     data-hover-card-anchor="true"
                     data-folder-path={folder.folderPath}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      closeHoveredFolderImmediate();
+                    }}
                     onClick={() => {
                       closeHoveredFolderImmediate();
                       onOpenFolderDetails(folder, Boolean(folder.collectionOnly));
@@ -683,11 +696,13 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                     >
                       {/* Poster Image with Smooth Hover Zoom */}
                       {posterSrc ? (
-                        <img
+                        <FadeImage
                           src={posterSrc}
                           alt={displayTitle}
-                          className={`w-full h-full object-cover rounded-2xl transition-all duration-500 ease-out bg-zinc-950 group-hover:scale-105 ${
-                            folder.isDownloading ? 'blur-md scale-105 opacity-60' : 'opacity-100'
+                          loadedClassName={folder.isDownloading ? 'opacity-60' : 'opacity-100'}
+                          fadeClassName="transition-[opacity,transform] duration-300 ease-out motion-reduce:transition-none"
+                          className={`w-full h-full object-cover rounded-2xl bg-zinc-950 group-hover:scale-105 ${
+                            folder.isDownloading ? 'blur-md scale-105' : ''
                           }`}
                           style={{
                             transform: 'translateZ(0)',
@@ -707,15 +722,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
                       {/* Top: one quiet chip on each side */}
                       {(() => {
-                        const subLabel = folder.hasEmbeddedDubtitles ? 'Dub Sub'
-                          : (folder.hasWhisperCount ?? 0) > 0 ? 'AI Sub'
-                          : (folder.hasExtSubCount ?? 0) > 0 ? 'Ext Sub'
-                          : folder.hasEmbeddedSubtitles || folder.hasSubtitlesCount > 0 ? 'Sub'
-                          : null;
-                        const subDot = folder.hasEmbeddedDubtitles ? 'text-fuchsia-300'
-                          : (folder.hasWhisperCount ?? 0) > 0 ? 'text-indigo-300'
-                          : (folder.hasExtSubCount ?? 0) > 0 ? 'text-sky-300'
-                          : 'text-emerald-300';
+                        const mediaBadge = resolveFolderMediaBadge(folder);
                         const statusDot: Record<string, string> = {
                           watching: 'text-emerald-300', planning: 'text-amber-300', completed: 'text-violet-300', paused: 'text-orange-300', dropped: 'text-rose-400',
                         };
@@ -731,11 +738,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                                 <ArrowDownToLine className="w-3 h-3 animate-pulse" />
                                 {folder.downloadProgress !== undefined ? <span className="kchip-num">{folder.downloadProgress}%</span> : 'Downloading'}
                               </span>
-                            ) : subLabel || folder.hasDubAudio ? (
-                              <span className="kchip">
-                                {subLabel && <><span className={`kchip-dot ${subDot}`} />{subLabel}</>}
-                                {subLabel && folder.hasDubAudio && <span className="kchip-sep" />}
-                                {folder.hasDubAudio && <span title="Dubbed audio track available">Dub</span>}
+                            ) : mediaBadge ? (
+                              <span className="kchip" title={mediaBadge.tooltip}>
+                                <span className={`kchip-dot ${mediaBadge.dotClass}`} />
+                                {mediaBadge.label}
                               </span>
                             ) : <span />}
                             {(isFavourite(folder) || isFollowed(folder) || stat.finished) && (
@@ -833,6 +839,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             genres: hs.folder.genres,
             isLocal: !hs.folder.collectionOnly,
             hasDubAudio: hs.folder.hasDubAudio,
+            mediaBadge: hs.folder.collectionOnly ? null : resolveFolderMediaBadge(hs.folder),
           }}
           onPrimaryClick={() => {
             const targetFolder = hs.folder;

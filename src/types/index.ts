@@ -6,6 +6,8 @@ export type {
   CatalogTag,
   CatalogTrailer,
   CatalogRelatedTitle,
+  CatalogUpdateSection,
+  CatalogUpdateEvent,
   FranchiseSeasonEntry,
   FranchiseSeasonInfo,
   AiringEntry,
@@ -39,7 +41,7 @@ export interface FolderDiskSpace {
   totalBytes: number | null;
 }
 
-import type { CatalogItem, CatalogTrailer, CatalogRelatedTitle, AiringEntry, DiscoverCatalogPage, GenrePickRail, FranchiseSeasonEntry } from '../../electron/catalog';
+import type { CatalogItem, CatalogTrailer, CatalogRelatedTitle, CatalogUpdateEvent, AiringEntry, DiscoverCatalogPage, GenrePickRail, FranchiseSeasonEntry } from '../../electron/catalog';
 import type { HeroBannerSources, RemoteEpisodeInfo, RemoteEpisodesResult } from '../../electron/aniZip';
 import type { UserLibraryEntry, UserListStatus } from '../../electron/userLibrary';
 import type {
@@ -179,6 +181,8 @@ export interface ElectronAPI {
   /** Fired on progressive episodes-pipeline pushes (first snapshot, hedge
    *  page, retries, final) — the payload is delivered with the event. */
   onRemoteEpisodesUpdated: (callback: (anilistId: number, result: RemoteEpisodesResult) => void) => () => void;
+  /** Fired when background catalog SWR or live refreshes complete with fresh data. */
+  onCatalogUpdated?: (callback: (event: CatalogUpdateEvent) => void) => () => void;
   /** Fire-and-forget hover prefetch of the episodes pipeline. */
   warmRemoteEpisodes: (anilistId: number) => void;
   // Catalog & Metadata Service

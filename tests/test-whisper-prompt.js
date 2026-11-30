@@ -10,6 +10,7 @@ import esbuild from 'esbuild';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
 
 console.log('================================================================');
 console.log('   RUNNING WHISPER PROMPT, POST-PROCESS & MERGE TEST SUITE      ');
@@ -40,7 +41,7 @@ const bundle = await esbuild.build({
       export { buildWhisperCliArgs, cleanSubtitleSrt, DEFAULT_EN_PUNCTUATION_PROMPT } from './electron/whisper.ts';
       export { computeRangeDragSelection } from './src/utils/episodeSelection.ts';
     `,
-    resolveDir: process.cwd(),
+    resolveDir: rootDir,
     sourcefile: 'test-whisper-prompt-entry.ts',
   },
   bundle: true,
@@ -63,7 +64,7 @@ const bundle = await esbuild.build({
       name: 'mock-electron',
       setup(build) {
         build.onResolve({ filter: /^electron$/ }, () => {
-          return { path: path.join(process.cwd(), 'test-mock-electron.js') };
+          return { path: path.join(__dirname, 'test-mock-electron.js') };
         });
       },
     },

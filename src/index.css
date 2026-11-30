@@ -872,3 +872,64 @@ canvas.JASSUB {
   color: rgba(190, 180, 205, 0.75);
   font-variant-numeric: tabular-nums;
 }
+
+/* ── Loading skeletons & smooth reveal transitions ─────────────────────── */
+@keyframes kaikoShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes kaikoReveal {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kaiko-shimmer {
+  background: linear-gradient(
+    105deg,
+    rgba(255, 255, 255, 0.04) 24%,
+    rgba(255, 255, 255, 0.115) 50%,
+    rgba(255, 255, 255, 0.04) 76%
+  );
+  background-size: 220% 100%;
+  animation: kaikoShimmer 1.6s ease-in-out infinite;
+}
+
+.kaiko-reveal {
+  animation: kaikoReveal 300ms var(--ease-fluid) both;
+}
+
+.kaiko-reveal-delay-1 {
+  animation-delay: 45ms;
+}
+
+.kaiko-reveal-delay-2 {
+  animation-delay: 90ms;
+}
+
+.kaiko-reveal-delay-3 {
+  animation-delay: 135ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kaiko-shimmer {
+    animation: none;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .kaiko-reveal {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}

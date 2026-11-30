@@ -1,7 +1,7 @@
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
-import { checkEpisodeDownloading, isFolderDownloading } from './electron/torrents.ts';
+import { checkEpisodeDownloading, isFolderDownloading } from '../electron/torrents.ts';
 
 console.log('Testing torrent incomplete file detection...');
 

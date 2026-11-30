@@ -875,8 +875,13 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
           <button type="button" onClick={() => setRefreshKey((value) => value + 1)} className="mt-4 rounded-xl bg-rose-500 px-4 py-2 text-xs font-bold text-white transition hover:bg-rose-400">Try again</button>
         </div>
       ) : loading ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,192px))] justify-between gap-x-4 gap-y-7">
-          {Array.from({ length: 20 }, (_, index) => <div key={index} className="animate-pulse"><div className="aspect-[2/3] rounded-2xl bg-white/[0.045]" /><div className="mt-2 h-3 w-3/4 rounded bg-white/[0.04]" /></div>)}
+        <div key="discover-skeleton" className="grid grid-cols-[repeat(auto-fill,minmax(180px,192px))] justify-between gap-x-4 gap-y-7">
+          {Array.from({ length: 20 }, (_, index) => (
+            <div key={index} aria-hidden="true">
+              <div className="aspect-[2/3] rounded-2xl kaiko-shimmer" />
+              <div className="mt-2 h-3 w-3/4 rounded-full kaiko-shimmer" />
+            </div>
+          ))}
         </div>
       ) : ageRating !== 'ALL' && ageRatingsPending && visibleItems.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-white/[0.025] py-14 text-center text-xs text-zinc-500">Checking age ratings…</div>
@@ -892,7 +897,7 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,192px))] justify-between gap-x-4 gap-y-7">
+          <div key="discover-loaded" className="kaiko-reveal grid grid-cols-[repeat(auto-fill,minmax(180px,192px))] justify-between gap-x-4 gap-y-7">
             {visibleItems.map((item) => (
               <AnimeCard
                 key={item.anilistId}

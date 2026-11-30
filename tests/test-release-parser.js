@@ -6,7 +6,7 @@ import {
   parseRelease,
   parseReleaseSync,
   sanitizeMediaTags,
-} from './src/lib/releaseParser/index.ts';
+} from '../src/lib/releaseParser/index.ts';
 
 let passed = 0;
 let failed = 0;

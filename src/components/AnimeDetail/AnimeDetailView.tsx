@@ -10,6 +10,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { motion } from 'framer-motion'
 import { AlertTriangle, ArrowDownToLine, Bell, BellRing, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Compass, Copy, Download, EyeOff, Film, HardDrive, Heart, Play, Plus, Search, Star, Trash2, Volume2, Wand2, X } from 'lucide-react'
 import { DownloadFolderMenu } from '../common/DownloadFolderMenu'
+import { FadeImage } from '../common/FadeImage'
 import type { TrailerModalTarget } from '../common/TrailerModal'
 import type {
   AnimeFolder,
@@ -52,6 +53,7 @@ import { buildHeroBannerCandidates, invalidateResolvedHeroBanner, useResolvedHer
 // for the renderer process.
 import { parseReleaseCore } from '../../lib/releaseParser/regexEngine.ts'
 import { formatFileSize, formatRelativeAirDate, formatTime, isFolderMovie } from '../../utils/format'
+import { resolveFolderMediaBadge } from '../../utils/mediaBadges'
 import { normalizeAgeRating } from '../../utils/ageRating'
 import { useAgeRatings } from '../../hooks/useAgeRatings'
 import { showGlobalToast } from '../Toast'
@@ -1204,6 +1206,11 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     return raw
   }, [statusFor, anilistId, hero.title, hero.episodesCount, statusValue])
 
+  const localMediaBadge = useMemo(
+    () => resolveFolderMediaBadge(localFolder) ?? badgeState?.mediaBadge ?? null,
+    [localFolder, badgeState],
+  )
+
   const [statusDropdownOpen, setStatusDropdownOpen] = useState(false)
   const [scoreDropdownOpen, setScoreDropdownOpen] = useState(false)
   const statusDropdownRef = useRef<HTMLDivElement | null>(null)
@@ -1739,26 +1746,30 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
         }}
       >
         {showBanner && hero.bannerUrl ? (
-          <img
+          <FadeImage
             key={`ambient:${hero.bannerUrl}`}
             src={hero.bannerUrl}
             alt=""
             loading="eager"
             decoding="async"
+            loadedClassName="opacity-[0.28]"
+            fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
             onError={() => {
               invalidateResolvedHeroBanner(anilistId, hero.bannerUrl)
               setBannerFailed(true)
             }}
-            className="absolute inset-0 h-full w-full object-cover object-[center_28%] opacity-[0.28] blur-[110px] saturate-[1.9]"
+            className="absolute inset-0 h-full w-full object-cover object-[center_28%] blur-[110px] saturate-[1.9]"
             style={{ transform: 'scale(1.15) translateZ(0)' }}
           />
         ) : bannerReady && hero.posterUrl && !posterBgFailed ? (
-          <img
+          <FadeImage
             src={hero.posterUrl || ''}
             alt=""
             loading="lazy"
+            loadedClassName="opacity-[0.24]"
+            fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
             onError={() => setPosterBgFailed(true)}
-            className="absolute inset-0 h-full w-full object-cover opacity-[0.24] blur-[110px] saturate-[1.9]"
+            className="absolute inset-0 h-full w-full object-cover blur-[110px] saturate-[1.9]"
             style={{ transform: 'scale(1.15) translateZ(0)' }}
           />
         ) : null}
@@ -1782,25 +1793,35 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
           }}
         >
           {showBanner && hero.bannerUrl ? (
-            <img
+            <FadeImage
               key={`hero:${hero.bannerUrl}`}
               src={hero.bannerUrl}
               alt=""
               loading="eager"
               decoding="async"
+              loadedClassName="opacity-85"
+              fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
               onError={() => {
               invalidateResolvedHeroBanner(anilistId, hero.bannerUrl)
               setBannerFailed(true)
             }}
-              className="absolute inset-0 h-full w-full object-cover object-[center_28%] opacity-85 saturate-[1.15] animate-in fade-in duration-300"
+              className="absolute inset-0 h-full w-full object-cover object-[center_28%] saturate-[1.15]"
             />
           ) : bannerReady && hero.posterUrl && !posterBgFailed ? (
-            <img
+            <FadeImage
               src={hero.posterUrl || ''}
               alt=""
               loading="lazy"
+              loadedClassName="opacity-20"
+              fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
               onError={() => setPosterBgFailed(true)}
-              className="absolute inset-0 h-full w-full scale-125 object-cover opacity-20 blur-3xl"
+              className="absolute inset-0 h-full w-full scale-125 object-cover blur-3xl"
+            />
+          ) : detailsLoading ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 animate-pulse opacity-60"
+              style={{ background: `radial-gradient(ellipse 68% 72% at 72% 32%, hsla(${themeHue}, 65%, 36%, 0.28), transparent 72%)` }}
             />
           ) : null}
           {/* Directional text-protection scrim behind the left hero content:
@@ -1817,7 +1838,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
           <div className="flex w-[180px] shrink-0 flex-col justify-start sm:w-[220px] md:w-[240px] 2xl:w-[260px]">
             <div className="w-full shrink-0 overflow-hidden rounded-xl border bg-zinc-900 shadow-2xl" style={{ aspectRatio: posterAspectRatio, borderColor: `hsla(${themeHue}, 70%, 70%, .48)`, boxShadow: `0 18px 55px hsla(${themeHue}, 75%, 35%, .24)` }}>
               {showPoster ? (
-                <img
+                <FadeImage
                   key={hero.posterUrl}
                   src={hero.posterUrl || ''}
                   alt={hero.title}
@@ -2025,29 +2046,36 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               Anime overview
             </p>
             {/* Aesthetic click-to-copy main title and per-language alternative chips */}
-            <h1 className="max-w-3xl break-words text-3xl font-black leading-tight tracking-tight text-white sm:text-4xl md:text-5xl [text-shadow:0_2px_16px_rgba(0,0,0,0.65)]">
-              <button
-                type="button"
-                onClick={() => handleCopyTitle(hero.title, 'Title')}
-                aria-label={`Copy title: ${hero.title}`}
-                title="Copy title"
-                className="group/title inline cursor-pointer text-left transition-colors hover:text-white/90 focus:outline-none"
-              >
-                <span>{hero.title}</span>
-                <span
-                  aria-hidden="true"
-                  className={`ml-2.5 inline-flex h-8 w-8 -translate-y-1 shrink-0 items-center justify-center rounded-xl border align-middle backdrop-blur-md transition-all duration-200 [text-shadow:none] ${
-                    copiedTitleText === hero.title.trim()
-                      ? 'scale-100 opacity-100 border-emerald-400/45 bg-emerald-500/20 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.28)]'
-                      : 'scale-90 opacity-0 group-hover/title:scale-100 group-hover/title:opacity-100 group-focus-visible/title:scale-100 group-focus-visible/title:opacity-100 border-white/[0.14] bg-black/45 text-zinc-200 group-hover/title:border-white/25'
-                  }`}
+            <h1 className="flex w-full max-w-4xl items-start text-3xl font-black leading-tight tracking-tight text-white sm:text-4xl md:text-5xl [text-shadow:0_2px_16px_rgba(0,0,0,0.65)]">
+              {!hero.title && detailsLoading ? (
+                <span className="inline-block h-10 w-72 max-w-full rounded-xl kaiko-shimmer" aria-hidden="true" />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleCopyTitle(hero.title, 'Title')}
+                  aria-label={`Copy title: ${hero.title}`}
+                  title="Copy title"
+                  className="group/title inline-flex max-w-full min-w-0 cursor-pointer items-center gap-2.5 text-left transition-colors hover:text-white/90 focus:outline-none"
                 >
-                  {copiedTitleText === hero.title.trim() ? <Check className="h-4 w-4" /> : <Copy className="h-3.5 w-3.5" />}
-                </span>
-              </button>
+                  <span className="min-w-0 break-words">{hero.title}</span>
+                  <span
+                    aria-hidden="true"
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border backdrop-blur-md transition-all duration-200 [text-shadow:none] ${
+                      copiedTitleText === hero.title.trim()
+                        ? 'scale-100 opacity-100 border-emerald-400/45 bg-emerald-500/20 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.28)]'
+                        : 'scale-90 opacity-0 group-hover/title:scale-100 group-hover/title:opacity-100 group-focus-visible/title:scale-100 group-focus-visible/title:opacity-100 border-white/[0.14] bg-black/45 text-zinc-200 group-hover/title:border-white/25'
+                    }`}
+                  >
+                    {copiedTitleText === hero.title.trim() ? <Check className="h-4 w-4" /> : <Copy className="h-3.5 w-3.5" />}
+                  </span>
+                </button>
+              )}
             </h1>
-            {hero.secondaryTitles.length > 0 && (
-              <div className="mt-1.5 flex max-w-2xl flex-wrap items-center gap-y-1 text-xs font-medium">
+            {hero.secondaryTitles.length > 0 ? (
+              <div
+                key={`alt-titles-${anilistId ?? 'local'}`}
+                className="kaiko-reveal mt-1.5 flex max-w-2xl flex-wrap items-center gap-y-1 text-xs font-medium"
+              >
                 {hero.secondaryTitles.map((altTitle, index) => {
                   const isCopied = copiedTitleText === altTitle
                   return (
@@ -2092,7 +2120,17 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   )
                 })}
               </div>
-            )}
+            ) : detailsLoading ? (
+              <div
+                key="alt-titles-skeleton"
+                aria-hidden="true"
+                className="mt-1.5 flex max-w-2xl items-center gap-2 py-0.5"
+              >
+                <span className="h-3.5 w-44 rounded-full kaiko-shimmer" />
+                <span className="text-white/20">·</span>
+                <span className="h-3.5 w-28 rounded-full kaiko-shimmer" />
+              </div>
+            ) : null}
 
             {/* Meta chips */}
             <div className="mt-2.5 flex max-w-2xl flex-wrap items-center gap-1.5">
@@ -2142,67 +2180,51 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   <span>{hero.status === 'RELEASING' ? 'ONGOING' : hero.status.replace(/_/g, ' ')}</span>
                 </MetaChip>
               )}
-              {localFolder?.hasDubAudio ? (
-                <MetaChip
-                  title="Dubbed audio track detected in your local files"
-                  className="text-emerald-200"
-                >
-                  <Volume2 className="h-3 w-3 text-emerald-300" />
-                  <span>Dub Ready</span>
-                </MetaChip>
-              ) : dubCheckLoading ? (
-                <MetaChip
-                  title="Checking whether a dubbed release is available"
-                  className="text-zinc-400"
-                >
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-400" />
-                  <span>Checking Dub…</span>
-                </MetaChip>
-              ) : dubCheck?.hasDub === true ? (
-                <MetaChip
-                  title={
-                    dubCheck.source === 'releases'
-                      ? `Dub found in ${dubCheck.matchingReleasesCount} of ${dubCheck.totalReleasesCount} release(s)`
-                      : `${dubCheck.targetLanguageLabel} voice cast confirmed on AniList`
-                  }
-                  className="text-emerald-200"
-                >
-                  <Volume2 className="h-3 w-3 text-emerald-300" />
-                  <span>{dubCheck.targetLanguage === 'en' ? 'Dub Available' : `${dubCheck.targetLanguage.toUpperCase()} Dub Available`}</span>
-                </MetaChip>
-              ) : dubCheck?.hasDub === false ? (
-                <MetaChip
-                  title={
-                    dubCheck.source === 'releases'
-                      ? `Checked ${dubCheck.totalReleasesCount} release(s) — no ${dubCheck.targetLanguageLabel} dub found`
-                      : `No ${dubCheck.targetLanguageLabel} dub voice cast found on AniList`
-                  }
-                  className="text-amber-200/90"
-                >
-                  <Volume2 className="h-3 w-3 text-amber-300/80" />
-                  <span>{dubCheck.targetLanguage === 'en' ? 'No Dub · Sub Only' : `No ${dubCheck.targetLanguage.toUpperCase()} Dub`}</span>
-                </MetaChip>
-              ) : null}
+              {!localFolder?.hasDubAudio && (
+                dubCheckLoading ? (
+                  <MetaChip
+                    key="dub-checking"
+                    title="Checking whether a dubbed release is available"
+                    className="text-zinc-400"
+                  >
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-400" />
+                    <span>Checking Dub…</span>
+                  </MetaChip>
+                ) : dubCheck?.hasDub === true ? (
+                  <MetaChip
+                    key="dub-available"
+                    title={
+                      dubCheck.source === 'releases'
+                        ? `Dub found in ${dubCheck.matchingReleasesCount} of ${dubCheck.totalReleasesCount} release(s)`
+                        : `${dubCheck.targetLanguageLabel} voice cast confirmed on AniList`
+                    }
+                    className="kaiko-reveal text-emerald-200"
+                  >
+                    <Volume2 className="h-3 w-3 text-emerald-300" />
+                    <span>{dubCheck.targetLanguage === 'en' ? 'Dub Available' : `${dubCheck.targetLanguage.toUpperCase()} Dub Available`}</span>
+                  </MetaChip>
+                ) : dubCheck?.hasDub === false ? (
+                  <MetaChip
+                    key="dub-none"
+                    title={
+                      dubCheck.source === 'releases'
+                        ? `Checked ${dubCheck.totalReleasesCount} release(s) — no ${dubCheck.targetLanguageLabel} dub found`
+                        : `No ${dubCheck.targetLanguageLabel} dub voice cast found on AniList`
+                    }
+                    className="kaiko-reveal text-amber-200/90"
+                  >
+                    <Volume2 className="h-3 w-3 text-amber-300/80" />
+                    <span>
+                      {dubCheck.targetLanguage === 'en'
+                        ? (localMediaBadge?.hasSub ? 'No Dub' : 'No Dub · Sub Only')
+                        : `No ${dubCheck.targetLanguage.toUpperCase()} Dub`}
+                    </span>
+                  </MetaChip>
+                ) : null
+              )}
             </div>
 
             {(() => {
-              const rawReleaseBadges = Array.from(new Set(badgeState?.releaseBadges || []))
-              const hasDubSub = rawReleaseBadges.includes('Dub Sub')
-              const hasPlainSub = rawReleaseBadges.includes('Sub')
-              const primarySubBadge =
-                rawReleaseBadges.find((b) => b === 'AI Sub') ??
-                (hasDubSub ? 'Dub Sub' : undefined) ??
-                rawReleaseBadges.find((b) => b === 'Ext Sub') ??
-                (hasPlainSub ? 'Sub' : undefined) ??
-                rawReleaseBadges.find((b) => b !== 'Movie')
-              const subDot =
-                primarySubBadge === 'AI Sub'
-                  ? 'text-indigo-300'
-                  : primarySubBadge === 'Dub Sub'
-                    ? 'text-fuchsia-300'
-                    : primarySubBadge === 'Ext Sub'
-                      ? 'text-sky-300'
-                      : 'text-emerald-300'
               const isComplete = Boolean(
                 badgeState?.isOnPc &&
                 badgeState.downloadedEpisodes > 0 &&
@@ -2213,7 +2235,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                 badgeState?.isDownloading ||
                 badgeState?.isOnPc ||
                 badgeState?.isWatched ||
-                primarySubBadge ||
+                localMediaBadge ||
                 techChips.length > 0
               )
               if (!hasRow) return null
@@ -2240,12 +2262,33 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       <span>Watched</span>
                     </MetaChip>
                   )}
-                  {primarySubBadge && (
+                  {localMediaBadge && (
                     <MetaChip
-                      title={hasDubSub && hasPlainSub ? 'Dubtitles + Subtitles' : primarySubBadge}
+                      title={localMediaBadge.tooltip}
+                      className={
+                        localMediaBadge.tone === 'ai'
+                          ? 'text-indigo-200'
+                          : localMediaBadge.tone === 'cc'
+                            ? 'text-fuchsia-200'
+                            : localMediaBadge.hasDub
+                              ? 'text-emerald-200'
+                              : undefined
+                      }
                     >
-                      <span className={`kchip-dot ${subDot}`} />
-                      <span>{primarySubBadge}</span>
+                      {localMediaBadge.hasDub ? (
+                        <Volume2
+                          className={`h-3 w-3 ${
+                            localMediaBadge.tone === 'ai'
+                              ? 'text-indigo-300'
+                              : localMediaBadge.tone === 'cc'
+                                ? 'text-fuchsia-300'
+                                : 'text-emerald-300'
+                          }`}
+                        />
+                      ) : (
+                        <span className={`kchip-dot ${localMediaBadge.dotClass}`} />
+                      )}
+                      <span>{localMediaBadge.label}</span>
                     </MetaChip>
                   )}
                   {techChips.length > 0 && (
@@ -2263,14 +2306,19 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
             })()}
 
             {/* Genres & Tags */}
-            {(hero.genres.length > 0 || overviewTags.length > 0) && (() => {
+            {(hero.genres.length > 0 || overviewTags.length > 0 || detailsLoading) && (() => {
               const DEFAULT_VISIBLE_TAGS = 6
               const visibleTags = showAllTags ? overviewTags : overviewTags.slice(0, DEFAULT_VISIBLE_TAGS)
               const hiddenCount = Math.max(0, overviewTags.length - DEFAULT_VISIBLE_TAGS)
+              const genreWidths = ['w-16', 'w-20', 'w-24', 'w-14']
+              const tagWidths = ['w-14', 'w-20', 'w-16', 'w-24', 'w-16']
               return (
                 <>
-                  {hero.genres.length > 0 && (
-                    <div className="mt-2.5 flex max-w-2xl flex-wrap items-center gap-1.5">
+                  {hero.genres.length > 0 ? (
+                    <div
+                      key={`genres-${anilistId ?? 'local'}`}
+                      className="kaiko-reveal kaiko-reveal-delay-1 mt-2.5 flex max-w-2xl flex-wrap items-center gap-1.5"
+                    >
                       {hero.genres.map((genre) => (
                         <button
                           key={`genre-${genre}`}
@@ -2285,9 +2333,25 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                         </button>
                       ))}
                     </div>
-                  )}
-                  {overviewTags.length > 0 && (
-                    <div className={`${hero.genres.length > 0 ? 'mt-1.5' : 'mt-2.5'} flex max-w-2xl flex-wrap items-center gap-1.5`}>
+                  ) : detailsLoading ? (
+                    <div
+                      key="genres-skeleton"
+                      aria-hidden="true"
+                      className="mt-2.5 flex max-w-2xl flex-wrap items-center gap-1.5"
+                    >
+                      {genreWidths.map((wClass, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-[26px] ${wClass} rounded-full border border-white/[0.06] kaiko-shimmer`}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                  {overviewTags.length > 0 ? (
+                    <div
+                      key={`tags-${anilistId ?? 'local'}`}
+                      className={`kaiko-reveal kaiko-reveal-delay-2 ${hero.genres.length > 0 || detailsLoading ? 'mt-1.5' : 'mt-2.5'} flex max-w-2xl flex-wrap items-center gap-1.5`}
+                    >
                       {visibleTags.map((tag) => {
                         if (tag.isSpoiler) {
                           const isRevealed = revealedSpoilers.has(tag.name)
@@ -2346,13 +2410,29 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                         </button>
                       )}
                     </div>
-                  )}
+                  ) : detailsLoading ? (
+                    <div
+                      key="tags-skeleton"
+                      aria-hidden="true"
+                      className="mt-1.5 flex max-w-2xl flex-wrap items-center gap-1.5"
+                    >
+                      {tagWidths.map((wClass, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-[22px] ${wClass} rounded-full border border-white/[0.05] kaiko-shimmer`}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
                 </>
               )
             })()}
 
-            {hero.description && (
-              <div className="mt-3 max-w-2xl rounded-2xl border border-white/[0.08] bg-[#0a070f]/68 px-4 py-2.5 shadow-lg shadow-black/20 backdrop-blur-xl">
+            {hero.description ? (
+              <div
+                key={`desc-${anilistId ?? 'local'}`}
+                className="kaiko-reveal kaiko-reveal-delay-3 mt-3 max-w-2xl rounded-2xl border border-white/[0.08] bg-[#0a070f]/68 px-4 py-2.5 shadow-lg shadow-black/20 backdrop-blur-xl"
+              >
                 {/* Keep line-clamp-3 un-padded on <p> itself: putting py-* on a
                     -webkit-box line-clamped element slices the last visible line inside padding. */}
                 <p
@@ -2371,7 +2451,19 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   </button>
                 )}
               </div>
-            )}
+            ) : detailsLoading ? (
+              <div
+                key="desc-skeleton"
+                aria-hidden="true"
+                className="mt-3 max-w-2xl rounded-2xl border border-white/[0.06] bg-[#0a070f]/55 px-4 py-3 shadow-lg shadow-black/20 backdrop-blur-xl"
+              >
+                <div className="space-y-2">
+                  <div className="h-3 w-[94%] rounded-full kaiko-shimmer" />
+                  <div className="h-3 w-[85%] rounded-full kaiko-shimmer" />
+                  <div className="h-3 w-[56%] rounded-full kaiko-shimmer" />
+                </div>
+              </div>
+            ) : null}
 
             {/* Actions row */}
             <div className="mt-4 flex flex-wrap items-center gap-2.5 sm:mt-auto sm:pt-4">
@@ -2778,12 +2870,37 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
         ) : null}
 
         {mergedRows.length === 0 ? (
-          <p className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-4 py-10 text-center text-sm text-zinc-500">
-            {detailsLoading || remoteEpisodesLoading ? 'Loading episodes…' : 'No episodes available for this title yet'}
-          </p>
+          detailsLoading || remoteEpisodesLoading ? (
+            <div
+              key="ep-grid-skeleton"
+              aria-label="Loading episodes"
+              className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 min-[1800px]:grid-cols-5"
+            >
+              {Array.from({ length: Math.min(Math.max(episodeTotal || 4, 4), 8) }, (_, idx) => (
+                <div
+                  key={idx}
+                  aria-hidden="true"
+                  className="overflow-hidden rounded-2xl border border-white/[0.07] bg-elevated"
+                >
+                  <div className="aspect-video w-full kaiko-shimmer" />
+                  <div className="space-y-2 px-3 py-2.5">
+                    <div className="h-2.5 w-16 rounded-full kaiko-shimmer" />
+                    <div className="h-3.5 w-3/4 rounded-full kaiko-shimmer" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-4 py-10 text-center text-sm text-zinc-500">
+              No episodes available for this title yet
+            </p>
+          )
         ) : (
           <>
-            <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 min-[1800px]:grid-cols-5">
+            <div
+              key={`ep-grid-${anilistId ?? 'local'}-${safeEpisodePage}`}
+              className="kaiko-reveal grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 min-[1800px]:grid-cols-5"
+            >
               {visibleEpisodeRows.map((row) => {
                 const local = row.local
                 const progress = local ? history[local.filePath] : undefined
@@ -2868,7 +2985,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       className="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold text-zinc-300 tabular-nums transition hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" />
-                      <span>{prevRange ? prevRange.label : 'Prev'}</span>
+                      <span>Prev</span>
                     </button>
 
                     <span className="mx-0.5 h-4 w-px bg-white/[0.08]" />
@@ -2901,7 +3018,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       title={nextRange ? `Next episodes (${nextRange.label})` : 'At latest episodes'}
                       className="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold text-zinc-300 tabular-nums transition hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                     >
-                      <span>{nextRange ? nextRange.label : 'Next'}</span>
+                      <span>Next</span>
                       <ChevronRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
@@ -2921,17 +3038,40 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
           </div>
           {orderedRelated.length > 0 && <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-zinc-400">{orderedRelated.length} titles</span>}
         </div>
-        {relatedLoading ? <div className="h-36 animate-pulse rounded-2xl border border-white/10 bg-white/[0.03]" /> : orderedRelated.length === 0 ? (
+        {relatedLoading ? (
+          <div
+            key="related-skeleton"
+            aria-label="Loading related titles"
+            className="grid grid-cols-[repeat(auto-fill,minmax(168px,196px))] gap-3.5"
+          >
+            {Array.from({ length: 5 }, (_, idx) => (
+              <div
+                key={idx}
+                aria-hidden="true"
+                className="overflow-hidden rounded-xl border border-white/[0.07] bg-elevated"
+              >
+                <div className="aspect-[2/3] w-full kaiko-shimmer" />
+                <div className="space-y-2 p-2.5">
+                  <div className="h-3 w-4/5 rounded-full kaiko-shimmer" />
+                  <div className="h-2.5 w-1/2 rounded-full kaiko-shimmer" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : orderedRelated.length === 0 ? (
           <p className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-6 text-center text-sm text-zinc-500">No related titles were returned by AniList.</p>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(168px,196px))] gap-3.5">
+          <div
+            key={`related-grid-${anilistId ?? 'local'}`}
+            className="kaiko-reveal grid grid-cols-[repeat(auto-fill,minmax(168px,196px))] gap-3.5"
+          >
             {orderedRelated.map((item) => {
               const title = item.title.english || item.title.romaji || `Anime ${item.anilistId}`
               const isCurrent = item.anilistId === details?.anilistId
               const card = (
                 <>
                   <div className="relative aspect-[2/3] overflow-hidden bg-zinc-950">
-                    {item.posterUrl ? <img src={item.posterUrl} alt="" loading="lazy" className="h-full w-full object-cover transition duration-300 group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-xs text-zinc-600">No poster</div>}
+                    {item.posterUrl ? <FadeImage src={item.posterUrl} alt="" loading="lazy" className="h-full w-full object-cover group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-xs text-zinc-600">No poster</div>}
                     <span className={`absolute left-2 top-2 rounded-md border px-2 py-1 text-[9px] font-bold uppercase tracking-wide ${isCurrent ? 'border-violet-300/40 bg-violet-500/80 text-white' : 'border-black/20 bg-black/75 text-violet-100'}`}>{item.relationType.replace(/_/g, ' ')}</span>
                     {onWatchTrailer && (
                       <button

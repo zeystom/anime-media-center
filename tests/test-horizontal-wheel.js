@@ -12,7 +12,7 @@ import {
   createHorizontalWheelState,
   finishHorizontalWheelGesture,
   processHorizontalWheel,
-} from './src/utils/horizontalWheel.ts';
+} from '../src/utils/horizontalWheel.ts';
 
 let passed = 0;
 let failed = 0;

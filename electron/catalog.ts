@@ -121,6 +121,19 @@ const memoryCache = new Map<string, CacheEntry<unknown>>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
 const staleRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+export type CatalogUpdateSection = 'trending' | 'season' | 'allTime' | 'genrePicks' | 'schedule';
+
+export interface CatalogUpdateEvent {
+  section: CatalogUpdateSection;
+  weekOffset?: number;
+}
+
+let catalogUpdatedListener: ((event: CatalogUpdateEvent) => void) | null = null;
+
+export function setCatalogUpdatedListener(listener: ((event: CatalogUpdateEvent) => void) | null): void {
+  catalogUpdatedListener = listener;
+}
+
 const TTL_TRENDING_MS = 30 * 60 * 1000; // 30 minutes
 const TTL_POPULAR_SEASON_MS = 6 * 60 * 60 * 1000; // 6 hours
 const TTL_ALL_TIME_POPULAR_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -187,11 +200,22 @@ async function cachedServiceCall<T>(
   cacheName: string,
   ttlMs: number,
   fetcher: () => Promise<T>,
-  options: { emptyValue: T; useDiskCache?: boolean; throwOnError?: boolean; staleWhileRevalidate?: boolean; isFresh?: (entry: CacheEntry<T>) => boolean }
+  options: {
+    emptyValue: T;
+    useDiskCache?: boolean;
+    throwOnError?: boolean;
+    staleWhileRevalidate?: boolean;
+    isFresh?: (entry: CacheEntry<T>) => boolean;
+    isUsable?: (entry: CacheEntry<T>) => boolean;
+    notifyUpdate?: CatalogUpdateEvent;
+  }
 ): Promise<T> {
   const useDiskCache = options.useDiskCache !== false;
+  const usableCheck = (entry: CacheEntry<T>) => (options.isUsable ? options.isUsable(entry) : true);
   const freshCheck = (entry: CacheEntry<T>) =>
-    Date.now() - entry.fetchedAt < ttlMs && (options.isFresh ? options.isFresh(entry) : true);
+    usableCheck(entry) &&
+    Date.now() - entry.fetchedAt < ttlMs &&
+    (options.isFresh ? options.isFresh(entry) : true);
 
   // 1. In-memory cache
   const mem = memoryCache.get(cacheName);
@@ -209,9 +233,11 @@ async function cachedServiceCall<T>(
     }
   }
 
-  // 3. Stale-while-revalidate for listing sections: serve non-empty cached data
+  // 3. Stale-while-revalidate for listing sections: serve non-empty usable cached data
   //    immediately and schedule one deduped background refresh after cold boot.
-  const staleEntry = disk ?? mem;
+  const usableDisk = disk && usableCheck(disk as CacheEntry<T>) ? disk : null;
+  const usableMem = mem && usableCheck(mem as CacheEntry<T>) ? mem : null;
+  const staleEntry = usableDisk ?? usableMem;
   if (options.staleWhileRevalidate && staleEntry && hasNonEmptyCacheData(staleEntry.data)) {
     memoryCache.set(cacheName, staleEntry);
     if (!inFlightRequests.has(cacheName) && !staleRefreshTimers.has(cacheName)) {
@@ -222,9 +248,17 @@ async function cachedServiceCall<T>(
           try {
             const data = await fetcher();
             const entry: CacheEntry<T> = { data, fetchedAt: Date.now() };
+            if (!hasNonEmptyCacheData(data) || (options.isUsable && !usableCheck(entry))) {
+              return staleEntry.data as T;
+            }
             memoryCache.set(cacheName, entry);
             if (useDiskCache) {
               await writeDiskCacheAsync(cacheName, entry);
+            }
+            if (options.notifyUpdate) {
+              try {
+                catalogUpdatedListener?.(options.notifyUpdate);
+              } catch {}
             }
             return data;
           } catch (err: any) {
@@ -252,19 +286,27 @@ async function cachedServiceCall<T>(
     try {
       const data = await fetcher();
       const entry: CacheEntry<T> = { data, fetchedAt: Date.now() };
-      memoryCache.set(cacheName, entry);
-      if (useDiskCache) {
-        await writeDiskCacheAsync(cacheName, entry);
+      const shouldCache = !options.isUsable || usableCheck(entry);
+      if (shouldCache) {
+        memoryCache.set(cacheName, entry);
+        if (useDiskCache) {
+          await writeDiskCacheAsync(cacheName, entry);
+        }
+      }
+      if (options.notifyUpdate && hasNonEmptyCacheData(data) && shouldCache) {
+        try {
+          catalogUpdatedListener?.(options.notifyUpdate);
+        } catch {}
       }
       return data;
     } catch (err: any) {
-      // Degrade gracefully: stale cache beats an empty result
+      // Degrade gracefully: stale usable cache beats an empty result
       console.error(`Catalog refresh failed for ${cacheName}, serving stale data if available:`, err?.message || err);
-      if (disk) {
-        return disk.data as T;
+      if (usableDisk) {
+        return usableDisk.data as T;
       }
-      if (mem) {
-        return mem.data as T;
+      if (usableMem) {
+        return usableMem.data as T;
       }
       if (options.throwOnError) throw err;
       return options.emptyValue;
@@ -460,7 +502,7 @@ export async function getTrending(perPage = DEFAULT_LIST_PER_PAGE): Promise<Cata
   return cachedServiceCall('trending_jp', TTL_TRENDING_MS, async () => {
     const media = await queryTrending(perPage);
     return media.map(normalizeMedia);
-  }, { emptyValue: [], staleWhileRevalidate: true });
+  }, { emptyValue: [], staleWhileRevalidate: true, notifyUpdate: { section: 'trending' } });
 }
 
 /**
@@ -472,7 +514,7 @@ export async function getPopularSeason(perPage = DEFAULT_LIST_PER_PAGE): Promise
   return cachedServiceCall(`popular_season_jp_${season}_${year}`, TTL_POPULAR_SEASON_MS, async () => {
     const media = await queryPopularSeason(season, year, perPage);
     return media.map(normalizeMedia);
-  }, { emptyValue: [], staleWhileRevalidate: true });
+  }, { emptyValue: [], staleWhileRevalidate: true, notifyUpdate: { section: 'season' } });
 }
 
 const DISCOVER_PAGE_SIZE = 30;
@@ -561,7 +603,7 @@ export async function getAllTimePopular(perPage = DEFAULT_LIST_PER_PAGE): Promis
   return cachedServiceCall('all_time_popular_jp', TTL_ALL_TIME_POPULAR_MS, async () => {
     const media = await queryAllTimePopular(perPage);
     return media.map(normalizeMedia);
-  }, { emptyValue: [], staleWhileRevalidate: true });
+  }, { emptyValue: [], staleWhileRevalidate: true, notifyUpdate: { section: 'allTime' } });
 }
 
 const HOME_PICK_GENRES = ['Action', 'Fantasy', 'Comedy', 'Drama', 'Sci-Fi'];
@@ -615,7 +657,7 @@ export async function getGenrePicks(): Promise<GenrePickRail[]> {
       selected.forEach((media) => used.add(media.id));
       return { genre, items: selected.map(normalizeMedia) };
     });
-  }, { emptyValue: [], staleWhileRevalidate: true });
+  }, { emptyValue: [], staleWhileRevalidate: true, notifyUpdate: { section: 'genrePicks' } });
 }
 
 /**
@@ -653,7 +695,17 @@ export async function getAiringSchedule(weekOffset = 0): Promise<AiringEntry[]> 
     }
     items.sort((a, b) => a.airingAt - b.airingAt || a.anilistId - b.anilistId || (a.episode ?? 0) - (b.episode ?? 0));
     return items;
-  }, { emptyValue: [], staleWhileRevalidate: true });
+  }, {
+    emptyValue: [],
+    staleWhileRevalidate: true,
+    notifyUpdate: { section: 'schedule', weekOffset: offset },
+    isUsable: (entry) =>
+      Array.isArray(entry.data) &&
+      entry.data.length > 0 &&
+      entry.data.every(
+        (item) => item && typeof item.airingAt === 'number' && item.airingAt >= from && item.airingAt < to
+      ),
+  });
 }
 
 /**
@@ -853,8 +905,17 @@ const MAX_FRANCHISE_ANIME = 150;
 const MAX_FRANCHISE_BFS_ROUNDS = 8;
 const MAX_FRANCHISE_MANGA_BRIDGES = 25;
 const TWO_HOP_FRONTIER_THRESHOLD = 15;
-const FRANCHISE_INDEX_CACHE_NAME = 'franchise_index_v2';
-const FRANCHISE_COMPONENT_CACHE_PREFIX = 'franchise_comp_v2_';
+const FRANCHISE_INDEX_CACHE_NAME = 'franchise_index_v3';
+const FRANCHISE_COMPONENT_CACHE_PREFIX = 'franchise_comp_v3_';
+const FRANCHISE_ANIME_RELATIONS = new Set([
+  'PREQUEL',
+  'SEQUEL',
+  'PARENT',
+  'SIDE_STORY',
+  'SPIN_OFF',
+  'SUMMARY',
+  'ALTERNATIVE',
+]);
 
 interface CachedFranchiseComponent {
   items: CatalogItem[];
@@ -978,6 +1039,7 @@ function readCachedFranchiseComponent(
 interface FranchiseCrawlResult {
   animeIds: Set<number>;
   directEdges: Record<string, Record<string, string>>;
+  rootFormat: string | null;
   capped: boolean;
   incomplete: boolean;
   notFound: boolean;
@@ -986,8 +1048,12 @@ interface FranchiseCrawlResult {
 async function crawlFranchiseGraph(id: number): Promise<FranchiseCrawlResult> {
   const root = await queryFranchise(id);
   if (!root) {
-    return { animeIds: new Set([id]), directEdges: {}, capped: false, incomplete: false, notFound: true };
+    return { animeIds: new Set([id]), directEdges: {}, rootFormat: null, capped: false, incomplete: false, notFound: true };
   }
+
+  const rootFormat = typeof root.format === 'string' ? root.format : null;
+  const allowMusic = String(rootFormat || '').toUpperCase() === 'MUSIC';
+  const isExcludedFormat = (format?: string | null) => !allowMusic && String(format || '').toUpperCase() === 'MUSIC';
 
   const expanded = new Set<number>();
   const animeIds = new Set<number>([id]);
@@ -1011,7 +1077,10 @@ async function crawlFranchiseGraph(id: number): Promise<FranchiseCrawlResult> {
     if (!nodeId || node.isAdult === true) return [];
     const nodeType = node.type || fallbackType;
     if (nodeType !== 'ANIME' && nodeType !== 'MANGA') return [];
-    if (nodeType === 'ANIME' && !trackAnimeId(nodeId)) return [];
+    if (nodeType === 'ANIME') {
+      if (nodeId !== id && isExcludedFormat(node.format)) return [];
+      if (!trackAnimeId(nodeId)) return [];
+    }
 
     if (!Array.isArray(node.relations?.edges)) {
       return expanded.has(nodeId) ? [] : [nodeId];
@@ -1027,6 +1096,7 @@ async function crawlFranchiseGraph(id: number): Promise<FranchiseCrawlResult> {
         if (!child || typeof child.id !== 'number' || child.id <= 0 || child.isAdult === true) continue;
         if (child.type !== 'ANIME') continue;
         if (edge.relationType !== 'ADAPTATION' && edge.relationType !== 'SOURCE') continue;
+        if (isExcludedFormat(child.format)) continue;
         if (!trackAnimeId(child.id)) continue;
         if (Array.isArray(child.relations?.edges)) nextIds.push(...ingestNode(child));
         else if (!expanded.has(child.id)) nextIds.push(child.id);
@@ -1041,6 +1111,9 @@ async function crawlFranchiseGraph(id: number): Promise<FranchiseCrawlResult> {
       if (edge.relationType === 'CHARACTER') continue;
 
       if (child.type === 'ANIME') {
+        const relType = String(edge.relationType || '').toUpperCase();
+        if (!FRANCHISE_ANIME_RELATIONS.has(relType)) continue;
+        if (isExcludedFormat(child.format)) continue;
         if (!trackAnimeId(child.id)) continue;
         if (child.id !== nodeId && !edgesByTarget[String(child.id)]) {
           edgesByTarget[String(child.id)] = edge.relationType || 'RELATED';
@@ -1099,7 +1172,7 @@ async function crawlFranchiseGraph(id: number): Promise<FranchiseCrawlResult> {
   }
 
   if (!incomplete && frontier.length > 0) capped = true;
-  return { animeIds, directEdges, capped, incomplete, notFound: false };
+  return { animeIds, directEdges, rootFormat, capped, incomplete, notFound: false };
 }
 
 /** Returns connected anime titles from AniList's bounded franchise graph. */
@@ -1115,7 +1188,7 @@ export async function getCatalogFranchise(anilistId: number): Promise<CatalogRel
   }
   const staleComponent = cached?.component ?? null;
 
-  const inFlightKey = `franchise_v2_${id}`;
+  const inFlightKey = `franchise_v3_${id}`;
   const pending = inFlightRequests.get(inFlightKey);
   if (pending) {
     return pending as Promise<CatalogRelatedTitle[]>;
@@ -1137,12 +1210,15 @@ export async function getCatalogFranchise(anilistId: number): Promise<CatalogRel
       }
 
       const media = await queryFranchiseMedia([...crawl.animeIds]);
+      const allowMusic = String(crawl.rootFormat || '').toUpperCase() === 'MUSIC';
       const uniqueItems = new Map<number, CatalogItem>();
       for (const rawItem of media) {
         const normalized = normalizeMedia(rawItem);
-        if (normalized.anilistId && !normalized.isAdult && !uniqueItems.has(normalized.anilistId)) {
-          uniqueItems.set(normalized.anilistId, normalized);
+        if (!normalized.anilistId || normalized.isAdult || uniqueItems.has(normalized.anilistId)) continue;
+        if (!allowMusic && normalized.anilistId !== id && String(normalized.format || '').toUpperCase() === 'MUSIC') {
+          continue;
         }
+        uniqueItems.set(normalized.anilistId, normalized);
       }
       const items = [...uniqueItems.values()].sort(compareCatalogChronological);
       const component: CachedFranchiseComponent = { items, directEdges: crawl.directEdges };

@@ -2513,6 +2513,7 @@ export const App: React.FC = () => {
             seasonName: mostRecentWatched.seasonName,
             posterUrl: mostRecentWatched.folder?.posterUrl,
             bannerUrl: mostRecentWatched.folder?.bannerUrl,
+            synopsis: mostRecentWatched.folder?.synopsis ?? null,
             anilistId: mostRecentWatched.folder?.anilistId,
             isUpNext: mostRecentWatched.isUpNext,
             isMovie: mostRecentWatched.folder ? isFolderMovie(mostRecentWatched.folder) : false,
@@ -2647,6 +2648,8 @@ export const App: React.FC = () => {
             history={history}
             userEntries={userEntries}
             followedAnime={followedAnime}
+            libraryReady={!loading}
+            isActive={currentTab === 'home'}
             onPlayEpisode={handlePlayEpisode}
             onSelectCatalogItem={handleSelectCatalogItem}
             onSelectLocalFolder={handleSelectLocalFolder}

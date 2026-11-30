@@ -48,9 +48,9 @@ import {
   isExplicitSpinoffOrSpecialMismatch,
   deriveShortenedTitleQueries,
   buildLanguageFallbackQueries,
-} from './electron/indexers.ts';
-import { classifyRelease, decodeHtmlEntities, detectSeasonFromTitle, isMultiSeasonCollection, qualityRank, releaseDescriptionToText } from './src/lib/releaseParser/releaseClassification.ts';
-import { detectVpnStatus, clearVpnCache } from './electron/vpnGuard.ts';
+} from '../electron/indexers.ts';
+import { classifyRelease, decodeHtmlEntities, detectSeasonFromTitle, isMultiSeasonCollection, qualityRank, releaseDescriptionToText } from '../src/lib/releaseParser/releaseClassification.ts';
+import { detectVpnStatus, clearVpnCache } from '../electron/vpnGuard.ts';
 
 let passed = 0;
 let failed = 0;

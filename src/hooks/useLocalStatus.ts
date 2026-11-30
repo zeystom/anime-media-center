@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { AnimeFolder, PlaybackProgress, UserLibraryEntry } from '../types'
 import { isFolderMovie } from '../utils/format'
+import { resolveFolderMediaBadge, type MediaBadgeInfo } from '../utils/mediaBadges'
 import {
   findAllLocalFolders,
   getFolderAnilistId,
@@ -18,7 +19,8 @@ export interface LocalBadgeState {
   downloadProgress?: number
   isWatched: boolean
   hasDubAudio?: boolean
-  releaseBadges: string[] // subset of ['Sub', 'Dub Sub', 'Ext Sub', 'Movie']
+  mediaBadge?: MediaBadgeInfo | null
+  releaseBadges: string[] // subset of ['Movie'] (audio/sub badges consolidated into mediaBadge)
 }
 
 /** Lookup reference used to resolve a rail/card item against local data. */
@@ -144,10 +146,8 @@ export function useLocalStatus(
         folder.episodes.length > 0 &&
         folder.episodes.every((ep) => progressMap[ep.filePath]?.completed === true)
 
+      const mediaBadge = resolveFolderMediaBadge(folder)
       const releaseBadges: string[] = []
-      if ((folder.hasExtSubCount ?? 0) > 0) releaseBadges.push('Ext Sub')
-      if ((folder.hasDubtitlesCount ?? 0) > 0 || folder.hasEmbeddedDubtitles) releaseBadges.push('Dub Sub')
-      if (folder.hasEmbeddedSubtitles) releaseBadges.push('Sub')
       if (isFolderMovie(folder)) releaseBadges.push('Movie')
 
       // When completed in the user list, suppress "Watched" badge so it doesn't duplicate status.
@@ -161,6 +161,7 @@ export function useLocalStatus(
         downloadProgress: folder.downloadProgress,
         isWatched,
         hasDubAudio: Boolean(folder.hasDubAudio),
+        mediaBadge,
         releaseBadges,
       }
     }

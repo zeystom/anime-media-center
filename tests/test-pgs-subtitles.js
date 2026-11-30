@@ -9,6 +9,7 @@ import { renderToString } from 'react-dom/server';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
 
 const bundleDir = path.join(__dirname, 'temp-pgs-test-bundle');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaiko-pgs-sup-'));
@@ -17,6 +18,7 @@ let pgs;
 let SubtitleOverlay;
 try {
   await build({
+    absWorkingDir: rootDir,
     entryPoints: ['./electron/pgs.ts', './src/components/Player/SubtitleOverlay.tsx'],
     bundle: true,
     platform: 'node',
@@ -376,11 +378,11 @@ runTest('2.3 Back-to-back cues follow half-open [start, end) semantics without b
 });
 
 runTest('3.1 Backend & Player wiring invariants (copyts window extraction, /pgs server, PGS badge)', () => {
-  const ffmpegSrc = fs.readFileSync('./electron/ffmpeg.ts', 'utf-8');
-  const mainSrc = fs.readFileSync('./electron/main.ts', 'utf-8');
-  const serverSrc = fs.readFileSync('./electron/server.ts', 'utf-8');
-  const playerSrc = fs.readFileSync('./src/components/Player/VideoPlayer.tsx', 'utf-8');
-  const controlsSrc = fs.readFileSync('./src/components/Player/TrackControls.tsx', 'utf-8');
+  const ffmpegSrc = fs.readFileSync(path.join(rootDir, 'electron/ffmpeg.ts'), 'utf-8');
+  const mainSrc = fs.readFileSync(path.join(rootDir, 'electron/main.ts'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.join(rootDir, 'electron/server.ts'), 'utf-8');
+  const playerSrc = fs.readFileSync(path.join(rootDir, 'src/components/Player/VideoPlayer.tsx'), 'utf-8');
+  const controlsSrc = fs.readFileSync(path.join(rootDir, 'src/components/Player/TrackControls.tsx'), 'utf-8');
 
   assert(ffmpegSrc.includes("'-copyts'"), 'Window extraction preserves timestamps with -copyts');
   assert(ffmpegSrc.includes("'-f', 'sup'"), 'PGS extractor outputs raw .sup stream');

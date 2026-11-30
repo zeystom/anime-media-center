@@ -17,7 +17,7 @@ import {
   pickAutomaticSeasonRelease,
   readAnimeReleasePreference,
   recordPickedReleasePreference,
-} from './src/utils/releaseSelection.ts';
+} from '../src/utils/releaseSelection.ts';
 
 let passed = 0;
 let failed = 0;

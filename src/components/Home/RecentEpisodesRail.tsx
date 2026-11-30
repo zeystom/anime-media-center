@@ -4,6 +4,7 @@ import type { AnimeFolder, Episode, PlaybackProgress, RemoteEpisodesResult } fro
 import { cleanEpisodeTitle, formatTime, isFolderMovie, resolveEpisodeBadgeLabel } from '../../utils/format'
 import { parseReleaseCore } from '../../lib/releaseParser/regexEngine.ts'
 import { HorizontalScroller } from '../common/HorizontalScroller'
+import { FadeImage } from '../common/FadeImage'
 import { PLACEHOLDER_EPISODE_IMAGE } from '../../utils/assets'
 
 interface RecentEpisodesRailProps {
@@ -179,7 +180,7 @@ const RecentEpisodesRailImpl: React.FC<RecentEpisodesRailProps> = ({ folders, hi
             // blue and read cold next to the rest of the Home palette.
             <button key={episode.filePath} onClick={() => onPlay(episode, progress.currentTime)} className="recent-episode-card group w-[250px] shrink-0 overflow-hidden rounded-2xl border border-white/[0.08] bg-[#171320]/90 text-left shadow-lg shadow-black/20 transition hover:-translate-y-1 hover:border-rose-300/30 hover:shadow-rose-950/20">
               <div className="relative aspect-video overflow-hidden bg-zinc-950">
-                {image && <img src={image} alt="" draggable={false} loading="lazy" decoding="async" fetchPriority="low" className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />}
+                {image && <FadeImage src={image} alt="" draggable={false} loading="lazy" decoding="async" fetchPriority="low" fadeClassName="transition-[opacity,transform] duration-300 ease-out motion-reduce:transition-none" className="h-full w-full object-cover group-hover:scale-105" />}
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/70 to-transparent" />
                 <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition group-hover:bg-black/30">
                   <span className="flex h-11 w-11 scale-90 items-center justify-center rounded-full bg-[linear-gradient(135deg,#FF1E6D_0%,#A31246_100%)] text-white opacity-0 shadow-[0_0_24px_rgba(244,63,94,0.45)] transition group-hover:scale-100 group-hover:opacity-100"><Play className="ml-0.5 h-4 w-4 fill-current" /></span>

@@ -4,7 +4,7 @@ import {
   isTvMazeCandidateMatch,
   normalizeTvMazeTitle,
   selectTvMazeSeasonEpisodes,
-} from './electron/tvmaze.ts';
+} from '../electron/tvmaze.ts';
 
 let passed = 0;
 let failed = 0;

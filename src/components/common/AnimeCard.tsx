@@ -6,6 +6,7 @@ import { StatusBadges } from './StatusBadges'
 import {
   AnimeHoverCardPortal,
   isPointerOverElement,
+  isPrimaryPointerDown,
   preloadHoverBanner,
   registerHoverCardAnchor,
   registerPendingHoverCancel,
@@ -16,6 +17,7 @@ import {
 import { normalizeAgeRating } from '../../utils/ageRating'
 import { resolveAnimeTitle, type TitleLanguagePreference } from '../../utils/title'
 import { isScrollActive } from '../../utils/scrollState'
+import { FadeImage } from './FadeImage'
 
 export interface AnimeCardProps {
   item: RailItem
@@ -99,10 +101,11 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
   }, [])
 
   const closeHoverImmediate = useCallback(() => {
+    cancelWarm()
     clearHoverTimers()
     setHoverOpen(false)
     setHoverMounted(false)
-  }, [clearHoverTimers])
+  }, [cancelWarm, clearHoverTimers])
 
   const handleHoverExited = useCallback(() => {
     setHoverMounted(false)
@@ -124,6 +127,7 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
   const armCardHover = useCallback(
     (delayMs: number) => {
       cancelHoverClose()
+      if (isPrimaryPointerDown()) return
       if (isScrollActive()) {
         scheduleScrollSettleHoverCheck(160)
         return
@@ -142,7 +146,7 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
         preloadHoverBanner(item.bannerUrl || item.trailer?.thumbnail)
         hoverOpenTimer.current = setTimeout(() => {
           hoverOpenTimer.current = null
-          if (!isScrollActive() && isPointerOverElement(cardRef.current)) {
+          if (!isPrimaryPointerDown() && !isScrollActive() && isPointerOverElement(cardRef.current)) {
             setHoverMounted(true)
             setHoverOpen(true)
           }
@@ -177,7 +181,11 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
       : 'text-plum-200'
   const hasBadges =
     !!badgeState &&
-    (badgeState.isDownloading || badgeState.isOnPc || badgeState.isWatched || (badgeState.releaseBadges?.length ?? 0) > 0)
+    (badgeState.isDownloading ||
+      badgeState.isOnPc ||
+      badgeState.isWatched ||
+      Boolean(badgeState.mediaBadge || badgeState.hasDubAudio) ||
+      (badgeState.releaseBadges?.length ?? 0) > 0)
   const releaseLabel = item.status === 'RELEASING'
     ? 'Ongoing'
     : item.status === 'NOT_YET_RELEASED'
@@ -235,6 +243,10 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
     <div
       ref={cardRef}
       data-hover-card-anchor="true"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return
+        closeHoverImmediate()
+      }}
       onClick={() => {
         closeHoverImmediate()
         onClick(item)
@@ -251,14 +263,14 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
     >
       <div className="relative aspect-[2/3] overflow-hidden rounded-2xl border border-white/[0.09] bg-zinc-900 shadow-md shadow-black/25 transition-colors group-hover:border-rose-300/40">
         {showImage ? (
-          <img
+          <FadeImage
             src={item.posterUrl || ''}
             alt={displayTitle}
             draggable={false}
             loading="lazy"
             decoding="async"
             onError={() => setImgError(true)}
-            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+            className="w-full h-full object-cover group-hover:scale-105"
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-zinc-900 to-zinc-950">

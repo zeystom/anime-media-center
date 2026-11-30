@@ -35,7 +35,7 @@ import {
   mapStatusToMal,
   parseMalXml,
   parseMalXmlDetailed,
-} from './electron/watchlistIO.ts'
+} from '../electron/watchlistIO.ts'
 import {
   buildBackupPayload,
   getBackupFilePath,
@@ -46,7 +46,7 @@ import {
   detectRestoreState,
   restoreFromBackup,
   writeBackup,
-} from './electron/userDataBackup.ts'
+} from '../electron/userDataBackup.ts'
 
 let passedTests = 0
 let failedTests = 0

@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { ArrowRight, Clock3, Play, X } from 'lucide-react';
 import { Episode, HeroBannerSources, PlaybackProgress, RemoteEpisodesResult } from '../../types';
 import { formatTime, cleanSeriesTitle, cleanEpisodeTitle, resolveEpisodeBadgeLabel, resolveResumeUnitLabel } from '../../utils/format';
 import { buildHeroBannerCandidates, invalidateResolvedHeroBanner, useResolvedHeroBanner } from '../../utils/heroBanner';
+import { FadeImage } from '../common/FadeImage';
 
 export interface UpNextData {
   progress: PlaybackProgress;
@@ -11,6 +12,7 @@ export interface UpNextData {
   seasonName: string;
   posterUrl?: string | null;
   bannerUrl?: string | null;
+  synopsis?: string | null;
   anilistId?: number | null;
   isUpNext: boolean;
   isMovie?: boolean;
@@ -18,6 +20,7 @@ export interface UpNextData {
 
 interface UpNextWidgetProps {
   data: UpNextData;
+  isActive?: boolean;
   onPlay: (episode: Episode, startAt?: number) => void;
   onOpenDetails?: () => void;
   onWatchTrailer?: () => void;
@@ -25,8 +28,8 @@ interface UpNextWidgetProps {
 
 const hueByUrlCache = new Map<string, number | null>();
 
-const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDetails }) => {
-  const { progress, episode, seasonName, posterUrl, bannerUrl, anilistId } = data;
+const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, isActive = true, onPlay, onOpenDetails }) => {
+  const { progress, episode, seasonName, posterUrl, bannerUrl, synopsis, anilistId } = data;
 
   // Use hosted artwork only. The local thumbnail endpoint may need to seek and
   // decode the full episode file, which is too expensive for the Home banner.
@@ -117,25 +120,100 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
     setBannerLoaded(false);
   }, [resolvedBannerUrl]);
 
+  const [logoState, setLogoState] = useState<{
+    id: number | null;
+    urls: string[];
+    failedUrls: string[];
+    rejectedUrls: string[];
+    loadedUrl: string | null;
+    retryTick: number;
+  }>({ id: null, urls: [], failedUrls: [], rejectedUrls: [], loadedUrl: null, retryTick: 0 });
+  const [logoSettledSources, setLogoSettledSources] = useState<{
+    id: number | null;
+    fast: boolean;
+    remote: boolean;
+    retryGen: number;
+  }>({ id: null, fast: false, remote: false, retryGen: 0 });
+  const logoImgRef = useRef<HTMLImageElement | null>(null);
+  const currentAnilistIdRef = useRef<number | null>(anilistId ?? null);
+  currentAnilistIdRef.current = anilistId ?? null;
+  const logoImgRetryCountRef = useRef<{ id: number | null; count: number }>({ id: null, count: 0 });
+  const logoMetaRetryCountRef = useRef<{ id: number | null; count: number }>({ id: null, count: 0 });
+  const logoMetaInFlightRef = useRef(false);
+  const retryLogoIfMissingRef = useRef<(() => void) | null>(null);
+  const retryDetailsIfMissingRef = useRef<(() => void) | null>(null);
+
+  const mergeLogoUrls = useCallback((targetId: number, incomingUrls: Array<string | null | undefined>) => {
+    if (currentAnilistIdRef.current !== targetId) return;
+    const cleaned = incomingUrls.filter((url): url is string => typeof url === 'string' && url.length > 0);
+    if (cleaned.length === 0) return;
+    setLogoState((prev) => {
+      const base =
+        prev.id === targetId
+          ? prev
+          : { id: targetId, urls: [], failedUrls: [], rejectedUrls: [], loadedUrl: null, retryTick: 0 };
+      const existingSet = new Set(base.urls);
+      const additions = cleaned.filter((url) => !existingSet.has(url));
+      if (additions.length === 0 && prev.id === targetId) return prev;
+      return {
+        ...base,
+        urls: [...base.urls, ...additions],
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    const targetId = anilistId ?? null;
+    setLogoState({
+      id: targetId,
+      urls: [],
+      failedUrls: [],
+      rejectedUrls: [],
+      loadedUrl: null,
+      retryTick: 0,
+    });
+    logoImgRetryCountRef.current = { id: targetId, count: 0 };
+    logoMetaRetryCountRef.current = { id: targetId, count: 0 };
+    logoMetaInFlightRef.current = false;
+  }, [anilistId]);
+
   // Fast hero artwork resolution (<200 ms on cold titles, ~1 ms cached) — never
   // stalled behind remote episode list/pagination queues.
   useEffect(() => {
-    if (!anilistId) return;
+    const targetId = anilistId ?? null;
+    const hasFastHeroApi = Boolean(targetId && window.electronAPI?.getFastHeroBannerSources);
+    const hasRemoteApi = Boolean(targetId && window.electronAPI?.getRemoteEpisodes);
+    setLogoSettledSources({
+      id: targetId,
+      fast: !hasFastHeroApi,
+      remote: !hasRemoteApi,
+      retryGen: 0,
+    });
+    if (!targetId) return;
     const fastFetch = window.electronAPI?.getFastHeroBannerSources;
     if (!fastFetch) return;
     let cancelled = false;
-    fastFetch(anilistId)
+    fastFetch(targetId)
       .then((artwork) => {
-        if (!cancelled) mergeBannerArtwork(anilistId, artwork);
+        if (cancelled) return;
+        mergeBannerArtwork(targetId, artwork);
+        mergeLogoUrls(targetId, [artwork?.logoUrl, artwork?.fallbackLogoUrl]);
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setSettledBannerAnimeId(anilistId);
+        if (!cancelled) {
+          setSettledBannerAnimeId(targetId);
+          setLogoSettledSources((prev) =>
+            prev.id === targetId
+              ? { ...prev, fast: true }
+              : { id: targetId, fast: true, remote: !hasRemoteApi, retryGen: 0 }
+          );
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [anilistId]);
+  }, [anilistId, mergeLogoUrls]);
 
   // Give the home hero the title's own color palette. Hosts that disallow
   // canvas reads simply keep the deterministic per-title fallback.
@@ -147,21 +225,14 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
   }, [anilistId, seasonName]);
   const [apiEpisodeTitle, setApiEpisodeTitle] = useState<string | null>(null);
   const [apiEpisodeSynopsis, setApiEpisodeSynopsis] = useState<string | null>(null);
-  const [apiLogoUrls, setApiLogoUrls] = useState<string[]>([]);
-  const [logoIdx, setLogoIdx] = useState(0);
-  const [logoLoaded, setLogoLoaded] = useState(false);
 
   useEffect(() => {
     setApiEpisodeTitle(null);
     setApiEpisodeSynopsis(null);
-    setApiLogoUrls([]);
-    setLogoIdx(0);
-    setLogoLoaded(false);
     if (!anilistId || !window.electronAPI?.getRemoteEpisodes) {
       return;
     }
     let cancelled = false;
-    let lastLogosKey = '';
     const hasFastHeroApi = Boolean(window.electronAPI?.getFastHeroBannerSources);
     const parsedNumber =
       cleanEpisodeTitle(episode.fileName).episodeNumber ??
@@ -173,27 +244,21 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
       if (match?.title) setApiEpisodeTitle(match.title);
       if (match?.synopsis) setApiEpisodeSynopsis(match.synopsis);
       mergeBannerArtwork(anilistId, result);
-      const nextLogos = Array.from(
-        new Set(
-          [result.logoUrl, result.fallbackLogoUrl].filter(
-            (url): url is string => typeof url === 'string' && url.length > 0
-          )
-        )
-      );
-      const nextKey = nextLogos.join('|');
-      if (nextLogos.length > 0 && nextKey !== lastLogosKey) {
-        lastLogosKey = nextKey;
-        setApiLogoUrls(nextLogos);
-        setLogoIdx(0);
-        setLogoLoaded(false);
-      }
+      mergeLogoUrls(anilistId, [result.logoUrl, result.fallbackLogoUrl]);
     };
 
     window.electronAPI.getRemoteEpisodes(anilistId)
       .then((result) => applyRemoteResult(result))
       .catch(() => {})
       .finally(() => {
-        if (!cancelled && !hasFastHeroApi) setSettledBannerAnimeId(anilistId);
+        if (!cancelled) {
+          if (!hasFastHeroApi) setSettledBannerAnimeId(anilistId);
+          setLogoSettledSources((prev) =>
+            prev.id === anilistId
+              ? { ...prev, remote: true }
+              : { id: anilistId, fast: !hasFastHeroApi, remote: true, retryGen: 0 }
+          );
+        }
       });
     const unsubscribe = window.electronAPI?.onRemoteEpisodesUpdated?.((updatedId, result) => {
       if (updatedId === anilistId) applyRemoteResult(result);
@@ -202,10 +267,11 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
       cancelled = true;
       unsubscribe?.();
     };
-  }, [anilistId, episode.fileName, progress.episodeNumber, episode.episodeNumber]);
+  }, [anilistId, episode.fileName, progress.episodeNumber, episode.episodeNumber, mergeLogoUrls]);
 
   // Episode synopsis takes priority over the series overview when available,
-  // falling back to the AniList anime description (cached 24 h on main).
+  // falling back to the AniList anime description (cached 24 h on main), then
+  // to the scanned local folder synopsis.
   // The Show more/less marker lives OUTSIDE the clamped paragraph — an inline
   // "…more" span sits past the clamp cut and would never be visible.
   const [animeDescription, setAnimeDescription] = useState<string | null>(null);
@@ -213,6 +279,16 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
   const descriptionRef = useRef<HTMLParagraphElement | null>(null);
   const [descriptionClamped, setDescriptionClamped] = useState(false);
   const [descriptionReaderOpen, setDescriptionReaderOpen] = useState(false);
+
+  const cleanedFolderSynopsis = useMemo(() => {
+    if (!synopsis) return null;
+    const cleaned = synopsis
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s*\(Source:[^)]+\)\s*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned || null;
+  }, [synopsis]);
 
   const description = useMemo(() => {
     const epRaw = apiEpisodeSynopsis || episode.kitsuSynopsis || null;
@@ -224,8 +300,8 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
         .trim();
       if (cleaned) return cleaned;
     }
-    return animeDescription;
-  }, [apiEpisodeSynopsis, episode.kitsuSynopsis, animeDescription]);
+    return animeDescription || cleanedFolderSynopsis;
+  }, [apiEpisodeSynopsis, episode.kitsuSynopsis, animeDescription, cleanedFolderSynopsis]);
 
   // Full-description reader modal (mirrors the anime overview reader) — the
   // banner no longer reflows to fit the whole text.
@@ -245,21 +321,70 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
     setAnimeDescription(null);
     setApiFormat(null);
     setDescriptionReaderOpen(false);
+    retryDetailsIfMissingRef.current = null;
     if (!anilistId || !window.electronAPI?.getCatalogDetails) return;
     let cancelled = false;
-    window.electronAPI.getCatalogDetails(anilistId)
-      .then((details) => {
-        if (cancelled || !details) return;
-        if (details.format) setApiFormat(details.format);
-        if (!details.description) return;
-        const text = details.description
-          .replace(/<[^>]*>/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (text) setAnimeDescription(text);
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
+    let retryTimer: number | null = null;
+    let retryCount = 0;
+    let inFlight = false;
+    let hasDetails = false;
+
+    const scheduleRetry = () => {
+      if (cancelled || hasDetails || retryTimer != null || retryCount >= 2) return;
+      const delayMs = retryCount === 0 ? 3500 : 9000;
+      retryCount += 1;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (!cancelled) fetchDetails();
+      }, delayMs);
+    };
+
+    const fetchDetails = () => {
+      if (cancelled || hasDetails || inFlight) return;
+      inFlight = true;
+      window.electronAPI.getCatalogDetails(anilistId)
+        .then((details) => {
+          inFlight = false;
+          if (cancelled) return;
+          if (!details) {
+            scheduleRetry();
+            return;
+          }
+          hasDetails = true;
+          if (details.format) setApiFormat(details.format);
+          if (!details.description) return;
+          const text = details.description
+            .replace(/<[^>]*>/g, ' ')
+            .replace(/\s*\(Source:[^)]+\)\s*$/i, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (text) setAnimeDescription(text);
+        })
+        .catch(() => {
+          inFlight = false;
+          if (!cancelled) scheduleRetry();
+        });
+    };
+
+    retryDetailsIfMissingRef.current = () => {
+      if (cancelled || hasDetails || inFlight) return;
+      if (retryTimer != null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      retryCount = 0;
+      fetchDetails();
+    };
+
+    fetchDetails();
+    const onOnline = () => retryDetailsIfMissingRef.current?.();
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      retryDetailsIfMissingRef.current = null;
+      if (retryTimer != null) window.clearTimeout(retryTimer);
+      window.removeEventListener('online', onOnline);
+    };
   }, [anilistId]);
   useEffect(() => {
     const el = descriptionRef.current;
@@ -338,8 +463,194 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
   const episodeTitle = [apiEpisodeTitle, episode.kitsuTitle, episode.episodeTitle, parsedEpisodeTitle]
     .find((candidate) => !isReleaseText(candidate) && !/^episode\s*\d*$/i.test(candidate || ''))
     || (isMovie && badgeLabel === 'Movie' ? 'Movie' : `Episode ${progress.episodeNumber || episode.episodeNumber || ''}`.trim());
-  const activeLogoUrl = apiLogoUrls[logoIdx] ?? null;
-  const showLogo = Boolean(activeLogoUrl && logoLoaded);
+  const activeLogoState = logoState.id === (anilistId ?? null) ? logoState : null;
+  const activeLogoUrl = useMemo(() => {
+    if (!activeLogoState || activeLogoState.urls.length === 0) return null;
+    const rejected = new Set(activeLogoState.rejectedUrls);
+    const failed = new Set(activeLogoState.failedUrls);
+    if (
+      activeLogoState.loadedUrl &&
+      activeLogoState.urls.includes(activeLogoState.loadedUrl) &&
+      !rejected.has(activeLogoState.loadedUrl) &&
+      !failed.has(activeLogoState.loadedUrl)
+    ) {
+      return activeLogoState.loadedUrl;
+    }
+    return activeLogoState.urls.find((url) => !rejected.has(url) && !failed.has(url)) ?? null;
+  }, [activeLogoState]);
+  const showLogo = Boolean(activeLogoUrl && activeLogoState?.loadedUrl === activeLogoUrl);
+
+  const handleLogoImageLoaded = useCallback((img: HTMLImageElement, targetId: number, url: string) => {
+    if (img.naturalHeight > 0 && img.naturalWidth / img.naturalHeight < 1.25) {
+      setLogoState((prev) => {
+        if (prev.id !== targetId) return prev;
+        if (prev.rejectedUrls.includes(url)) return prev;
+        return {
+          ...prev,
+          rejectedUrls: [...prev.rejectedUrls, url],
+          loadedUrl: prev.loadedUrl === url ? null : prev.loadedUrl,
+        };
+      });
+      return;
+    }
+    if (logoImgRetryCountRef.current.id === targetId) {
+      logoImgRetryCountRef.current.count = 0;
+    }
+    setLogoState((prev) => {
+      if (prev.id !== targetId) return prev;
+      if (prev.loadedUrl === url && !prev.failedUrls.includes(url)) return prev;
+      return {
+        ...prev,
+        failedUrls: prev.failedUrls.filter((item) => item !== url),
+        loadedUrl: url,
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    const img = logoImgRef.current;
+    if (!img || !activeLogoUrl || !anilistId) return;
+    if (img.complete && img.naturalWidth > 0) {
+      handleLogoImageLoaded(img, anilistId, activeLogoUrl);
+    }
+  }, [activeLogoUrl, anilistId, activeLogoState?.retryTick, handleLogoImageLoaded]);
+
+  const retryLogoImageLoad = useCallback((targetId: number) => {
+    setLogoState((prev) => {
+      if (prev.id !== targetId || prev.loadedUrl || prev.failedUrls.length === 0) return prev;
+      return { ...prev, failedUrls: [], retryTick: prev.retryTick + 1 };
+    });
+  }, []);
+
+  const retryLogoMetadata = useCallback((targetId: number) => {
+    if (logoMetaInFlightRef.current || currentAnilistIdRef.current !== targetId) return;
+    logoMetaInFlightRef.current = true;
+    const tasks: Promise<unknown>[] = [];
+    if (window.electronAPI?.getFastHeroBannerSources) {
+      tasks.push(
+        window.electronAPI
+          .getFastHeroBannerSources(targetId)
+          .then((artwork) => {
+            if (currentAnilistIdRef.current !== targetId || !artwork) return;
+            mergeBannerArtwork(targetId, artwork);
+            mergeLogoUrls(targetId, [artwork.logoUrl, artwork.fallbackLogoUrl]);
+          })
+          .catch(() => {})
+      );
+    }
+    if (window.electronAPI?.getRemoteEpisodes) {
+      tasks.push(
+        window.electronAPI
+          .getRemoteEpisodes(targetId)
+          .then((result) => {
+            if (currentAnilistIdRef.current !== targetId || !result) return;
+            mergeBannerArtwork(targetId, result);
+            mergeLogoUrls(targetId, [result.logoUrl, result.fallbackLogoUrl]);
+          })
+          .catch(() => {})
+      );
+    }
+    Promise.all(tasks).finally(() => {
+      logoMetaInFlightRef.current = false;
+      if (currentAnilistIdRef.current === targetId) {
+        setLogoSettledSources((prev) =>
+          prev.id === targetId ? { ...prev, retryGen: prev.retryGen + 1 } : prev
+        );
+      }
+    });
+  }, [mergeLogoUrls]);
+
+  const allNonRejectedLogoUrls = activeLogoState
+    ? activeLogoState.urls.filter((url) => !activeLogoState.rejectedUrls.includes(url))
+    : [];
+  const hasLoadedLogo = Boolean(activeLogoState?.loadedUrl);
+  const allLogosTransientlyFailed =
+    !hasLoadedLogo &&
+    allNonRejectedLogoUrls.length > 0 &&
+    allNonRejectedLogoUrls.every((url) => activeLogoState?.failedUrls.includes(url));
+  const logoSourcesSettledEmpty = Boolean(
+    anilistId &&
+      logoSettledSources.id === anilistId &&
+      logoSettledSources.fast &&
+      logoSettledSources.remote &&
+      allNonRejectedLogoUrls.length === 0
+  );
+
+  // Bounded logo retry: recovers from both transient startup CDN errors (all
+  // candidates failed) and cold metadata misses (Fribb/ani.zip still warming).
+  useEffect(() => {
+    if (!anilistId || hasLoadedLogo) {
+      retryLogoIfMissingRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    let timer: number | null = null;
+
+    retryLogoIfMissingRef.current = () => {
+      if (cancelled) return;
+      if (timer != null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      if (allLogosTransientlyFailed) {
+        logoImgRetryCountRef.current = { id: anilistId, count: 0 };
+        retryLogoImageLoad(anilistId);
+      } else if (logoSourcesSettledEmpty) {
+        logoMetaRetryCountRef.current = { id: anilistId, count: 0 };
+        retryLogoMetadata(anilistId);
+      }
+    };
+
+    if (allLogosTransientlyFailed) {
+      const count = logoImgRetryCountRef.current.id === anilistId ? logoImgRetryCountRef.current.count : 0;
+      if (count < 2) {
+        const delayMs = count === 0 ? 3500 : 9000;
+        logoImgRetryCountRef.current = { id: anilistId, count: count + 1 };
+        timer = window.setTimeout(() => {
+          timer = null;
+          if (!cancelled) retryLogoImageLoad(anilistId);
+        }, delayMs);
+      }
+    } else if (logoSourcesSettledEmpty) {
+      const count = logoMetaRetryCountRef.current.id === anilistId ? logoMetaRetryCountRef.current.count : 0;
+      if (count < 2) {
+        const delayMs = count === 0 ? 3500 : 9000;
+        logoMetaRetryCountRef.current = { id: anilistId, count: count + 1 };
+        timer = window.setTimeout(() => {
+          timer = null;
+          if (!cancelled) retryLogoMetadata(anilistId);
+        }, delayMs);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [
+    anilistId,
+    allLogosTransientlyFailed,
+    logoSourcesSettledEmpty,
+    logoSettledSources.retryGen,
+    hasLoadedLogo,
+    retryLogoImageLoad,
+    retryLogoMetadata,
+  ]);
+
+  useEffect(() => {
+    const onOnline = () => retryLogoIfMissingRef.current?.();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
+
+  const prevActiveRef = useRef(isActive);
+  useEffect(() => {
+    const becameActive = isActive && !prevActiveRef.current;
+    prevActiveRef.current = isActive;
+    if (!becameActive) return;
+    retryDetailsIfMissingRef.current?.();
+    retryLogoIfMissingRef.current?.();
+  }, [isActive]);
   // Size the hero so it fills the top fold alongside Recently Watched while
   // keeping the Weekly Radar schedule comfortably below the initial scroll fold.
   // Compact laptops (max-height: 920px) override --home-hero-min-h via CSS.
@@ -362,18 +673,20 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
       {/* Full-bleed banner art dissolved smoothly into --bg-void at the bottom. */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
         {posterSrc && !(bannerLoaded && activeBannerUrl) && (
-          <img
+          <FadeImage
             src={posterSrc}
             alt=""
             aria-hidden
             loading="lazy"
             decoding="async"
             onError={() => setPosterIdx((i) => i + 1)}
-            className="home-hero-art pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover object-[center_14%] opacity-25 blur-2xl saturate-[1.2] transition-opacity duration-300 select-none transform-gpu"
+            loadedClassName="opacity-25"
+            fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
+            className="home-hero-art pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover object-[center_14%] blur-2xl saturate-[1.2] select-none transform-gpu"
           />
         )}
         {activeBannerUrl && (
-          <img
+          <FadeImage
             key={activeBannerUrl}
             src={activeBannerUrl}
             alt=""
@@ -381,12 +694,14 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
             loading="eager"
             decoding="async"
             fetchPriority="high"
-            onLoad={() => setBannerLoaded(true)}
+            loadedClassName="opacity-90"
+            fadeClassName="transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none"
+            onImageReady={() => setBannerLoaded(true)}
             onError={() => {
               invalidateResolvedHeroBanner(anilistId, activeBannerUrl);
               setBannerFailed(true);
             }}
-            className={`home-hero-art pointer-events-none absolute inset-0 h-full w-full origin-[center_20%] object-cover object-[center_14%] saturate-[1.18] transition-[opacity,transform] duration-200 group-hover:scale-[1.02] select-none ${bannerLoaded ? 'opacity-90' : 'opacity-0'}`}
+            className="home-hero-art pointer-events-none absolute inset-0 h-full w-full origin-[center_20%] object-cover object-[center_14%] saturate-[1.18] group-hover:scale-[1.02] select-none"
           />
         )}
       </div>
@@ -400,25 +715,27 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
         className="home-hero-inner relative z-10 flex w-full flex-col justify-end px-6 pb-7 pt-28 md:pb-9 md:pt-32 2xl:px-8 2xl:pb-10"
       >
         <div className="home-hero-content flex max-w-3xl flex-col">
-        {activeLogoUrl && (
+        {activeLogoUrl && anilistId != null && (
           <img
-            key={activeLogoUrl}
+            ref={logoImgRef}
+            key={`${activeLogoUrl}#${activeLogoState?.retryTick ?? 0}`}
             src={activeLogoUrl}
             alt={displayTitle}
             title={displayTitle}
             decoding="async"
-            onLoad={(event) => {
-              const img = event.currentTarget;
-              if (img.naturalHeight > 0 && img.naturalWidth / img.naturalHeight < 1.25) {
-                setLogoLoaded(false);
-                setLogoIdx((i) => i + 1);
-                return;
-              }
-              setLogoLoaded(true);
-            }}
+            onLoad={(event) => handleLogoImageLoaded(event.currentTarget, anilistId, activeLogoUrl)}
             onError={() => {
-              setLogoLoaded(false);
-              setLogoIdx((i) => i + 1);
+              const failedTarget = activeLogoUrl;
+              setLogoState((prev) => {
+                if (prev.id !== anilistId) return prev;
+                return {
+                  ...prev,
+                  failedUrls: prev.failedUrls.includes(failedTarget)
+                    ? prev.failedUrls
+                    : [...prev.failedUrls, failedTarget],
+                  loadedUrl: prev.loadedUrl === failedTarget ? null : prev.loadedUrl,
+                };
+              });
             }}
             className={
               showLogo
@@ -446,7 +763,7 @@ const UpNextWidgetImpl: React.FC<UpNextWidgetProps> = ({ data, onPlay, onOpenDet
               ref={descriptionRef}
               onClick={() => { if (descriptionClamped) setDescriptionReaderOpen(true) }}
               title={descriptionClamped ? 'Show full description' : undefined}
-              className={`home-hero-desc mt-2 max-w-xl text-[13.5px] leading-relaxed text-zinc-300/90 [text-shadow:0_2px_10px_rgba(0,0,0,0.95)] transition-colors md:text-sm 2xl:max-w-2xl 2xl:text-[15px] line-clamp-2 ${
+              className={`home-hero-desc kaiko-reveal mt-2 max-w-xl text-[13.5px] leading-relaxed text-zinc-300/90 [text-shadow:0_2px_10px_rgba(0,0,0,0.95)] transition-colors md:text-sm 2xl:max-w-2xl 2xl:text-[15px] line-clamp-2 ${
                 descriptionClamped ? 'cursor-pointer hover:text-white' : ''
               }`}
             >

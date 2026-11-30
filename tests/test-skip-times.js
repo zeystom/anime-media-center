@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {
   parseAniSkipResponse,
   parseIntroDbResponse,
-} from './electron/introdb.ts';
+} from '../electron/introdb.ts';
 
 let passed = 0;
 let failed = 0;

@@ -18,6 +18,7 @@ import type { LocalBadgeState, LocalStatusRef } from '../../hooks/useLocalStatus
 import type { FollowedAnime } from '../../types/notifications'
 import { buildFollowedScheduleLookup, isFollowedScheduleEntry } from '../../utils/schedule'
 import { StatusBadges } from '../common/StatusBadges'
+import { FadeImage } from '../common/FadeImage'
 
 export interface ScheduleViewProps {
   onSelectItem: (item: RailItem) => void
@@ -152,7 +153,7 @@ const ScheduleEntryRow: React.FC<{
         }`}
       >
         {showPoster ? (
-          <img
+          <FadeImage
             src={item.rail.posterUrl || ''}
             alt=""
             loading="lazy"

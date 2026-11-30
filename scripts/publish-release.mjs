@@ -38,22 +38,26 @@ if (!token) {
   process.exit(1);
 }
 
-const RELEASE_BODY = `## Kaiko ${VERSION} — Player Header Episode Title Fix
+const RELEASE_BODY = `## Kaiko ${VERSION} — Startup Reliability, Dub + CC Badges, Smooth Loading Animations & Franchise Fix
 
-### What's Fixed
-- **Video Player Header Title:** Fixed an issue where the player's top-left corner and loading caption showed only generic \`Episode N\` instead of the episode title (e.g. \`Episode 2 — Sapphire Berry\`) even though remote episode titles were already loaded in the Episode Drawer. The player header now uses the same remote episode metadata pipeline (\`getRemoteEpisodes\` + live background updates) and clears stale titles when switching shows.
+### What's New & Fixed
+- **Startup Reliability Fixes:** Resolved cold-start stalls where the Home Weekly Radar schedule, UpNext clearlogo, or synopsis could fail to load until restart, prevented cold-start AniList request storms, and improved IPC readiness & fallback retries.
+- **Hover Preview First-Click & Bottom Actions:** Fixed missed first-click card opens during hover preview animations and moved the Quick Actions Bar to the bottom of preview cards so clicking a card center opens cleanly.
+- **Unified \`Dub + CC\` / \`Dub + Sub\` Badge System:** Eliminated duplicate audio/subtitle badges into one crisp indicator (\`Dub + AI Sub\`, \`Dub + CC\`, \`Dub + Sub\`, \`Dub\`, \`AI Sub\`, \`CC\`, \`Sub\`), distinguishing dub-synced CC/SDH captions from standard Japanese-translated subs.
+- **Smooth Image Fade-In & Shimmer Loading States:** Added smooth \`FadeImage\` opacity transitions across Home, Discover, Library, Schedule, Overview, and Navbar, plus shimmer skeletons and reveal animations for unloaded metadata, episode grids, and related cards.
+- **Anime Overview & Related Graph Fixes:** Fixed orphan second-row wrapping on the copy-title button, fixed duplicate episode range pills for 21–40 episode shows, and cleaned up Related franchise traversal (\`v3\` cache, strict franchise relations, \`MUSIC\` exclusion).
+- **Clean Release Assets & Repo Structure:** Moved regression tests under \`tests/\`, removed obsolete milestone tests/launchers, and removed the redundant duplicate \`.exe\` installer from GitHub Releases.
 
 ---
 ### Assets included
 - \`Kaiko-Setup-${VERSION}.exe\` — Windows NSIS installer
-- \`Kaiko-Setup-${VERSION}.exe.blockmap\` — Blockmap metadata
+- \`Kaiko-Setup-${VERSION}.exe.blockmap\` — Blockmap metadata for differential auto-updates
 - \`latest.yml\` — Auto-update metadata for Kaiko
 `;
 
 const ASSETS = [
   { name: `Kaiko-Setup-${VERSION}.exe`, file: `dist-build/Kaiko-Setup-${VERSION}.exe`, type: 'application/octet-stream' },
   { name: `Kaiko-Setup-${VERSION}.exe.blockmap`, file: `dist-build/Kaiko-Setup-${VERSION}.exe.blockmap`, type: 'application/octet-stream' },
-  { name: `Kaiko.Setup.${VERSION}.exe`, file: `dist-build/Kaiko.Setup.${VERSION}.exe`, type: 'application/octet-stream' },
   { name: 'latest.yml', file: 'dist-build/latest.yml', type: 'text/yaml' }
 ];
 
@@ -121,27 +125,6 @@ async function main() {
 
   // Assets upload url format: https://uploads.github.com/repos/zeystom/anime-media-center/releases/440317132/assets{?name,label}
   const uploadBaseUrl = release.upload_url.split('{')[0];
-
-  // Ensure alias filenames exist for universal auto-updater and manual download compatibility
-  const spaceExe = path.join(rootDir, `dist-build/Kaiko Setup ${VERSION}.exe`);
-  const hyphenExe = path.join(rootDir, `dist-build/Kaiko-Setup-${VERSION}.exe`);
-  const dotExe = path.join(rootDir, `dist-build/Kaiko.Setup.${VERSION}.exe`);
-  const spaceMap = path.join(rootDir, `dist-build/Kaiko Setup ${VERSION}.exe.blockmap`);
-  const hyphenMap = path.join(rootDir, `dist-build/Kaiko-Setup-${VERSION}.exe.blockmap`);
-
-  if (fs.existsSync(hyphenExe)) {
-    if (!fs.existsSync(spaceExe)) fs.copyFileSync(hyphenExe, spaceExe);
-    if (!fs.existsSync(dotExe)) fs.copyFileSync(hyphenExe, dotExe);
-  } else if (fs.existsSync(spaceExe)) {
-    if (!fs.existsSync(hyphenExe)) fs.copyFileSync(spaceExe, hyphenExe);
-    if (!fs.existsSync(dotExe)) fs.copyFileSync(spaceExe, dotExe);
-  }
-
-  if (fs.existsSync(hyphenMap) && !fs.existsSync(spaceMap)) {
-    fs.copyFileSync(hyphenMap, spaceMap);
-  } else if (fs.existsSync(spaceMap) && !fs.existsSync(hyphenMap)) {
-    fs.copyFileSync(spaceMap, hyphenMap);
-  }
 
   for (const asset of ASSETS) {
     const filePath = path.resolve(asset.file);

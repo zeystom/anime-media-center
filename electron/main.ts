@@ -22,7 +22,7 @@ import { extractEpisodeNumber } from './episodes';
 import { parseReleaseCore } from '../src/lib/releaseParser/regexEngine.ts';
 import { classifyRelease, getTorrentLanguageLabel, matchesReleaseLanguagePreferences, type TorrentLanguageCode } from '../src/lib/releaseParser/releaseClassification.ts';
 import { checkEpisodeDownloading, isFolderDownloading } from './torrents';
-import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, getCatalogDetails, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons } from './catalog';
+import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, getCatalogDetails, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons, setCatalogUpdatedListener } from './catalog';
 import { queryAnimeCharacters } from './anilist';
 import { fetchRemoteEpisodes, getFastHeroBannerSources, isAniZipCacheFresh, readCachedHeroBanners, saveCachedHeroBanner, setRemoteEpisodesUpdateListener } from './aniZip';
 import { warmFribbIndex } from './fribb';
@@ -527,6 +527,13 @@ async function performLibraryScan(
 }
 
 async function createWindow() {
+  const startup = app as typeof app & {
+    __kaikoStartupSplash?: BrowserWindow;
+    __kaikoStartupShownAt?: number;
+    __kaikoSplashLoadedApp?: boolean;
+    __kaikoMarkBackendReady?: () => void;
+    __kaikoUserMinimized?: boolean;
+  };
   try {
     // Set AppUserModelId for Windows taskbar & Start Menu integration
     if (process.platform === 'win32') {
@@ -544,13 +551,6 @@ async function createWindow() {
     // Disable application menu completely to remove File, Edit, View, Window, Help
     Menu.setApplicationMenu(null);
 
-    const startup = app as typeof app & {
-      __kaikoStartupSplash?: BrowserWindow;
-      __kaikoStartupShownAt?: number;
-      __kaikoSplashLoadedApp?: boolean;
-      __kaikoMarkBackendReady?: () => void;
-      __kaikoUserMinimized?: boolean;
-    };
     mainWindow = startup.__kaikoStartupSplash || new BrowserWindow({
       width: 1400,
       height: 900,
@@ -761,6 +761,7 @@ async function createWindow() {
     });
   } catch (err) {
     console.error('Failed to create Electron window:', err);
+    startup.__kaikoMarkBackendReady?.();
   }
 }
 
@@ -1873,6 +1874,12 @@ function setupIpcHandlers() {
     }
   });
 
+  setCatalogUpdatedListener((event) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('catalog:updated', event);
+    }
+  });
+
   // Hover-prefetch: warm the pipeline while the cursor rests on a card.
   // Debounce lives in the renderer; here a fresh-cache skip + a small interval
   // guard keep a rail sweep from producing any network traffic.
@@ -1886,7 +1893,7 @@ function setupIpcHandlers() {
     void fetchRemoteEpisodes(id).catch(() => {});
   });
 
-  const fribbWarmTimer = setTimeout(() => void warmFribbIndex(), 16_000);
+  const fribbWarmTimer = setTimeout(() => void warmFribbIndex(), 2_000);
   fribbWarmTimer.unref?.();
 
   // ---- User Library (watching/completed/planning/dropped statuses + scores) ----

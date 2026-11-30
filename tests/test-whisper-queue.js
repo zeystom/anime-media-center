@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
 
 // Simulated WhisperManager to verify queue lifecycle and runPromise behavior
 class MockWhisperManager {
@@ -187,7 +188,7 @@ async function runTests() {
 
   // 2. Preload API Invariants
   console.log('Testing preload.ts exposes Whisper Engine Downloader APIs...');
-  const preloadSrc = fs.readFileSync(path.join(__dirname, 'electron', 'preload.ts'), 'utf-8');
+  const preloadSrc = fs.readFileSync(path.join(rootDir, 'electron', 'preload.ts'), 'utf-8');
   assert(preloadSrc.includes('downloadWhisperEngine'), 'preload must expose downloadWhisperEngine');
   assert(preloadSrc.includes('cancelWhisperEngineDownload'), 'preload must expose cancelWhisperEngineDownload');
   assert(preloadSrc.includes('deleteWhisperEngine'), 'preload must expose deleteWhisperEngine');
@@ -199,7 +200,7 @@ async function runTests() {
 
   // 3. Main Process IPC Invariants
   console.log('Testing main.ts registers Whisper Engine IPC handlers...');
-  const mainSrc = fs.readFileSync(path.join(__dirname, 'electron', 'main.ts'), 'utf-8');
+  const mainSrc = fs.readFileSync(path.join(rootDir, 'electron', 'main.ts'), 'utf-8');
   assert(mainSrc.includes('initWhisperEngineDownloader'), 'main must initialize WhisperEngineDownloader');
   assert(mainSrc.includes("'download-whisper-engine'"), 'main must handle download-whisper-engine IPC');
   assert(mainSrc.includes("'cancel-whisper-engine-download'"), 'main must handle cancel-whisper-engine-download IPC');
@@ -211,7 +212,7 @@ async function runTests() {
 
   // 4. SettingsModal In-App Engine Download & Deletion Invariants
   console.log('Testing SettingsModal.tsx renders in-app engine installer and deletion controls...');
-  const settingsModalSrc = fs.readFileSync(path.join(__dirname, 'src', 'components', 'SettingsModal.tsx'), 'utf-8');
+  const settingsModalSrc = fs.readFileSync(path.join(rootDir, 'src', 'components', 'SettingsModal.tsx'), 'utf-8');
   assert(settingsModalSrc.includes('handleDownloadWhisperEngine'), 'SettingsModal must have handleDownloadWhisperEngine');
   assert(settingsModalSrc.includes('handleCancelWhisperEngineDownload'), 'SettingsModal must have handleCancelWhisperEngineDownload');
   assert(settingsModalSrc.includes('handleDeleteWhisperEngine'), 'SettingsModal must have handleDeleteWhisperEngine');
@@ -223,13 +224,13 @@ async function runTests() {
 
   // 4b. Navbar Background Badge Invariant
   console.log('Testing Navbar.tsx has removed the background transcribing badge...');
-  const navbarSrc = fs.readFileSync(path.join(__dirname, 'src', 'components', 'Navbar.tsx'), 'utf-8');
+  const navbarSrc = fs.readFileSync(path.join(rootDir, 'src', 'components', 'Navbar.tsx'), 'utf-8');
   assert(!navbarSrc.includes('Transcribing in background'), 'Navbar must not contain "Transcribing in background" badge');
   console.log('✓ Navbar background badge verified removed.');
 
   // 5. WhisperStudio In-App Engine Download Invariants
   console.log('Testing WhisperStudio.tsx renders in-app engine installer banner with English UI...');
-  const whisperStudioSrc = fs.readFileSync(path.join(__dirname, 'src', 'components', 'WhisperStudio', 'WhisperStudio.tsx'), 'utf-8');
+  const whisperStudioSrc = fs.readFileSync(path.join(rootDir, 'src', 'components', 'WhisperStudio', 'WhisperStudio.tsx'), 'utf-8');
   assert(whisperStudioSrc.includes('handleDownloadEngine'), 'WhisperStudio must have handleDownloadEngine');
   assert(whisperStudioSrc.includes('handleCancelEngineDownload'), 'WhisperStudio must have handleCancelEngineDownload');
   assert(whisperStudioSrc.includes('Install Engine in Kaiko'), 'WhisperStudio must have "Install Engine in Kaiko" button');
@@ -239,17 +240,17 @@ async function runTests() {
 
   // 6. Bundled 7-Zip & Archive Extractor Invariants
   console.log('Testing 7-Zip bundling and resolveArchiveExtractor invariants...');
-  const downloaderSrc = fs.readFileSync(path.join(__dirname, 'electron', 'whisperEngineDownloader.ts'), 'utf-8');
+  const downloaderSrc = fs.readFileSync(path.join(rootDir, 'electron', 'whisperEngineDownloader.ts'), 'utf-8');
   assert(downloaderSrc.includes('resolveArchiveExtractor'), 'whisperEngineDownloader must include resolveArchiveExtractor');
   assert(downloaderSrc.includes('resourcesPath'), 'resolveArchiveExtractor must check process.resourcesPath');
   assert(downloaderSrc.includes('7z.exe'), 'resolveArchiveExtractor must prioritize 7z.exe');
 
-  const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf-8'));
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
   const extraRes = pkgJson.build && pkgJson.build.extraResources ? pkgJson.build.extraResources : [];
   assert(extraRes.some((r) => r.from === 'bin/7z.exe'), 'package.json extraResources must bundle bin/7z.exe');
   assert(extraRes.some((r) => r.from === 'bin/7z.dll'), 'package.json extraResources must bundle bin/7z.dll');
-  assert(fs.existsSync(path.join(__dirname, 'bin', '7z.exe')), 'bin/7z.exe must exist in project bin directory');
-  assert(fs.existsSync(path.join(__dirname, 'bin', '7z.dll')), 'bin/7z.dll must exist in project bin directory');
+  assert(fs.existsSync(path.join(rootDir, 'bin', '7z.exe')), 'bin/7z.exe must exist in project bin directory');
+  assert(fs.existsSync(path.join(rootDir, 'bin', '7z.dll')), 'bin/7z.dll must exist in project bin directory');
   console.log('✓ 7-Zip binaries and extraResources invariants verified.');
 
   console.log('\nAll Faster-Whisper-XXL in-app downloader tests passed successfully!');

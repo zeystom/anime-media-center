@@ -24,9 +24,9 @@ const INITIAL_VISIBLE_CARDS = typeof window !== 'undefined'
 
 const SkeletonCard: React.FC = () => (
   <div className="w-[180px] shrink-0">
-    <div className="aspect-[2/3] w-full rounded-xl bg-zinc-900" />
-    <div className="mt-2 h-3 w-3/4 rounded bg-zinc-900" />
-    <div className="mt-1.5 h-2.5 w-1/2 rounded bg-zinc-900" />
+    <div className="aspect-[2/3] w-full rounded-xl kaiko-shimmer" />
+    <div className="mt-2 h-3 w-3/4 rounded-full kaiko-shimmer" />
+    <div className="mt-1.5 h-2.5 w-1/2 rounded-full kaiko-shimmer" />
   </div>
 );
 
@@ -84,7 +84,7 @@ const CatalogRailImpl: React.FC<CatalogRailProps> = ({
       </div>
 
       {loading ? (
-        <div className="flex gap-4 overflow-hidden pb-2">
+        <div key="rail-skeleton" className="flex gap-4 overflow-hidden pb-2">
           {skeletons.map((i) => (
             <SkeletonCard key={i} />
           ))}
@@ -94,7 +94,7 @@ const CatalogRailImpl: React.FC<CatalogRailProps> = ({
           {emptyHint || 'Nothing here yet'}
         </p>
       ) : (
-        <HorizontalScroller label={`${title} anime`} onEngageScroll={engage} className="flex gap-4 overflow-x-auto pb-3">
+        <HorizontalScroller key="rail-loaded" label={`${title} anime`} onEngageScroll={engage} className="kaiko-reveal flex gap-4 overflow-x-auto pb-3">
           {items.map((item, idx) =>
             idx < tailCutoff ? (
               <AnimeCard

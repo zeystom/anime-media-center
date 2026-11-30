@@ -222,7 +222,6 @@ if (!app.requestSingleInstanceLock()) {
       await import('./main');
     } catch (error) {
       console.error('[Electron] Failed to start Kaiko:', error);
-    } finally {
       markBackendReady();
     }
   });

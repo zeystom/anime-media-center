@@ -2,7 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Play, Subtitles, CheckCircle2, ArrowDownToLine, Check } from 'lucide-react';
 import { Episode, PlaybackProgress } from '../../types';
 import { formatTime, formatFileSize, cleanEpisodeTitle, formatEpisodeDisplayTitle } from '../../utils/format';
+import { resolveEpisodeSubtitleBadge } from '../../utils/mediaBadges';
 import { showGlobalToast } from '../Toast';
+import { FadeImage } from '../common/FadeImage';
 import { PLACEHOLDER_EPISODE_IMAGE } from '../../utils/assets';
 
 interface EpisodeCardProps {
@@ -19,6 +21,7 @@ export const EpisodeCard: React.FC<EpisodeCardProps> = ({ episode, progress, onP
   const [activeImgUrl, setActiveImgUrl] = useState<string | null>(primaryThumbnail || fallbackThumbnail);
   const [retryCount, setRetryCount] = useState(0);
   const parsed = useMemo(() => cleanEpisodeTitle(episode.fileName), [episode.fileName]);
+  const subBadge = useMemo(() => resolveEpisodeSubtitleBadge(episode), [episode]);
 
   useEffect(() => {
     setActiveImgUrl(primaryThumbnail || fallbackThumbnail);
@@ -73,14 +76,15 @@ export const EpisodeCard: React.FC<EpisodeCardProps> = ({ episode, progress, onP
       {/* Thumbnail Aspect Container (16:9) */}
       <div className="relative aspect-video w-full bg-zinc-950 overflow-hidden">
         {!imgError && activeImgUrl ? (
-          <img
+          <FadeImage
             src={activeImgUrl}
             alt=""
             onError={handleImgError}
-            className={`w-full h-full object-cover transition-transform duration-300 ${
+            loadedClassName={episode.isDownloading ? 'opacity-35' : 'opacity-100'}
+            className={`w-full h-full object-cover ${
               episode.isDownloading
-                ? 'blur-md scale-110 opacity-35'
-                : 'group-hover:scale-105 opacity-100'
+                ? 'blur-md scale-110'
+                : 'group-hover:scale-105'
             }`}
             loading="lazy"
           />
@@ -163,37 +167,27 @@ export const EpisodeCard: React.FC<EpisodeCardProps> = ({ episode, progress, onP
         <div className="mt-2.5 flex items-center justify-between text-[11px]">
           {/* Subtitle Indicator (Lower-Left under Episode) */}
           <div>
-            {episode.hasEmbeddedDubtitles ? (
+            {subBadge ? (
               <span
-                title="Embedded English Dubtitles (SDH) detected"
-                className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/25 text-purple-300 border border-purple-500/40"
+                title={subBadge.tooltip}
+                className={`inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                  subBadge.tone === 'ai'
+                    ? 'bg-indigo-500/25 text-indigo-300 border-indigo-500/40'
+                    : subBadge.tone === 'cc'
+                      ? 'bg-fuchsia-500/25 text-fuchsia-300 border-fuchsia-500/40'
+                      : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                }`}
               >
-                <Subtitles className="w-3 h-3 text-purple-400" />
-                <span>Dub Sub</span>
-              </span>
-            ) : episode.hasWhisperSrt ? (
-              <span
-                title="Whisper AI Subtitle Ready (.whisper.srt)"
-                className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/25 text-indigo-300 border border-indigo-500/40"
-              >
-                <Subtitles className="w-3 h-3 text-indigo-400" />
-                <span>AI Sub</span>
-              </span>
-            ) : episode.hasExternalSrt ? (
-              <span
-                title="External Subtitle Ready (.srt)"
-                className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-500/20 text-blue-300 border border-blue-500/40"
-              >
-                <Subtitles className="w-3 h-3 text-blue-400" />
-                <span>Ext Sub</span>
-              </span>
-            ) : episode.hasEmbeddedSubtitles ? (
-              <span
-                title="Embedded English Subtitles detected"
-                className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-              >
-                <Subtitles className="w-3 h-3 text-emerald-400" />
-                <span>Sub</span>
+                <Subtitles
+                  className={`w-3 h-3 ${
+                    subBadge.tone === 'ai'
+                      ? 'text-indigo-400'
+                      : subBadge.tone === 'cc'
+                        ? 'text-fuchsia-400'
+                        : 'text-emerald-400'
+                  }`}
+                />
+                <span>{subBadge.label}</span>
               </span>
             ) : (
               <span

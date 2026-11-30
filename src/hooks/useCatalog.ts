@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AiringEntry, CatalogItem, CatalogTrailer, GenrePickRail } from '../types'
 import { resolveAnimeTitle } from '../utils/title'
 
@@ -167,32 +167,98 @@ export function useCatalogSection(section: CatalogSection, enabled = true): Cata
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
+  const hasItemsRef = useRef(false)
+  const silentRefreshRef = useRef(false)
+  const retryCountRef = useRef(0)
+
+  useEffect(() => {
+    retryCountRef.current = 0
+  }, [section, enabled])
 
   useEffect(() => {
     if (!enabled) return
     let cancelled = false
+    let retryTimer: number | null = null
+    const silent = silentRefreshRef.current && hasItemsRef.current
+    silentRefreshRef.current = false
     const load = async () => {
-      setLoading(true)
+      if (!silent) setLoading(true)
       setError(null)
+      let failed = false
+      let next: RailItem[] = []
       try {
-        const next = await fetchSectionItems(section)
-        if (!cancelled) setItems(next)
-      } catch (err) {
+        next = await fetchSectionItems(section)
         if (!cancelled) {
-          setItems([])
+          hasItemsRef.current = next.length > 0
+          setItems(next)
+          if (next.length > 0) retryCountRef.current = 0
+        }
+      } catch (err) {
+        failed = true
+        if (!cancelled) {
+          if (!silent) {
+            hasItemsRef.current = false
+            setItems([])
+          }
           setError(toErrorMessage(err))
         }
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoading(false)
+          if (
+            section !== 'recommended' &&
+            (failed || next.length === 0) &&
+            window.electronAPI &&
+            retryCountRef.current < 1
+          ) {
+            retryCountRef.current += 1
+            retryTimer = window.setTimeout(() => {
+              if (!cancelled) {
+                silentRefreshRef.current = hasItemsRef.current
+                setRefreshTick((t) => t + 1)
+              }
+            }, 5000)
+          }
+        }
       }
     }
     load()
     return () => {
       cancelled = true
+      if (retryTimer != null) window.clearTimeout(retryTimer)
     }
   }, [section, enabled, refreshTick])
 
-  const refresh = useCallback(() => setRefreshTick((t) => t + 1), [])
+  useEffect(() => {
+    if (!enabled || section === 'recommended') return
+    const unsub = window.electronAPI?.onCatalogUpdated?.((event) => {
+      const matches =
+        event.section === section ||
+        (section === 'airingToday' && event.section === 'schedule' && (event.weekOffset == null || event.weekOffset === 0))
+      if (!matches) return
+      silentRefreshRef.current = hasItemsRef.current
+      setRefreshTick((t) => t + 1)
+    })
+    return () => unsub?.()
+  }, [enabled, section])
+
+  useEffect(() => {
+    if (!enabled || section === 'recommended') return
+    const onOnline = () => {
+      if (hasItemsRef.current) return
+      retryCountRef.current = 0
+      silentRefreshRef.current = false
+      setRefreshTick((t) => t + 1)
+    }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [enabled, section])
+
+  const refresh = useCallback(() => {
+    retryCountRef.current = 0
+    silentRefreshRef.current = hasItemsRef.current
+    setRefreshTick((t) => t + 1)
+  }, [])
 
   return { items, loading, error, refresh }
 }
@@ -202,32 +268,89 @@ export function useGenrePicks(enabled = true): GenrePicksState {
   const [rails, setRails] = useState<GenrePicksState['rails']>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [refreshTick, setRefreshTick] = useState(0)
+  const hasRailsRef = useRef(false)
+  const silentRefreshRef = useRef(false)
+  const retryCountRef = useRef(0)
+
+  useEffect(() => {
+    retryCountRef.current = 0
+  }, [enabled])
 
   useEffect(() => {
     if (!enabled) return
     let cancelled = false
+    let retryTimer: number | null = null
+    const silent = silentRefreshRef.current && hasRailsRef.current
+    silentRefreshRef.current = false
     const load = async () => {
-      setLoading(true)
+      if (!silent) setLoading(true)
       setError(null)
+      let failed = false
+      let mapped: GenrePicksState['rails'] = []
       try {
         const data: GenrePickRail[] = window.electronAPI ? await window.electronAPI.getCatalogGenrePicks() : []
+        mapped = (Array.isArray(data) ? data : []).map((rail) => ({
+          genre: rail.genre,
+          items: (Array.isArray(rail.items) ? rail.items : []).map(toRailItem),
+        }))
         if (!cancelled) {
-          setRails((Array.isArray(data) ? data : []).map((rail) => ({
-            genre: rail.genre,
-            items: (Array.isArray(rail.items) ? rail.items : []).map(toRailItem),
-          })))
+          hasRailsRef.current = mapped.some((rail) => rail.items.length > 0)
+          setRails(mapped)
+          if (hasRailsRef.current) retryCountRef.current = 0
         }
       } catch (err) {
+        failed = true
         if (!cancelled) {
-          setRails([])
+          if (!silent) {
+            hasRailsRef.current = false
+            setRails([])
+          }
           setError(toErrorMessage(err))
         }
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoading(false)
+          const hasAnyItems = mapped.some((rail) => rail.items.length > 0)
+          if ((failed || !hasAnyItems) && window.electronAPI && retryCountRef.current < 1) {
+            retryCountRef.current += 1
+            retryTimer = window.setTimeout(() => {
+              if (!cancelled) {
+                silentRefreshRef.current = hasRailsRef.current
+                setRefreshTick((t) => t + 1)
+              }
+            }, 5000)
+          }
+        }
       }
     }
     load()
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (retryTimer != null) window.clearTimeout(retryTimer)
+    }
+  }, [enabled, refreshTick])
+
+  useEffect(() => {
+    if (!enabled) return
+    const unsub = window.electronAPI?.onCatalogUpdated?.((event) => {
+      if (event.section !== 'genrePicks') return
+      silentRefreshRef.current = hasRailsRef.current
+      setRefreshTick((t) => t + 1)
+    })
+    return () => unsub?.()
+  }, [enabled])
+
+  useEffect(() => {
+    if (!enabled) return
+    const onOnline = () => {
+      if (hasRailsRef.current) return
+      retryCountRef.current = 0
+      silentRefreshRef.current = false
+      setRefreshTick((t) => t + 1)
+    }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
   }, [enabled])
 
   return { rails, loading, error }
@@ -244,35 +367,99 @@ export function useAiringSchedule(weekOffset?: number): AiringScheduleState {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
+  const hasEntriesRef = useRef(false)
+  const silentRefreshRef = useRef(false)
+  const retryCountRef = useRef(0)
+  const prevOffsetRef = useRef(offset)
+
+  if (prevOffsetRef.current !== offset) {
+    prevOffsetRef.current = offset
+    hasEntriesRef.current = false
+    silentRefreshRef.current = false
+    retryCountRef.current = 0
+  }
 
   useEffect(() => {
     let cancelled = false
+    let retryTimer: number | null = null
+    const silent = silentRefreshRef.current && hasEntriesRef.current
+    silentRefreshRef.current = false
     const load = async () => {
-      setLoading(true)
+      if (!silent) setLoading(true)
       setError(null)
+      let failed = false
+      let next: AiringEntry[] = []
       try {
         if (!window.electronAPI) {
+          hasEntriesRef.current = false
           setEntries([])
         } else {
           const data = await window.electronAPI.getAiringSchedule(offset)
-          if (!cancelled) setEntries(Array.isArray(data) ? data : [])
+          next = Array.isArray(data) ? data : []
+          if (!cancelled) {
+            hasEntriesRef.current = next.length > 0
+            setEntries(next)
+            if (next.length > 0) retryCountRef.current = 0
+          }
         }
       } catch (err) {
+        failed = true
         if (!cancelled) {
-          setEntries([])
+          if (!silent) {
+            hasEntriesRef.current = false
+            setEntries([])
+          }
           setError(toErrorMessage(err))
         }
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoading(false)
+          if ((failed || next.length === 0) && window.electronAPI && retryCountRef.current < 2) {
+            const delayMs = retryCountRef.current === 0 ? 4000 : 10000
+            retryCountRef.current += 1
+            retryTimer = window.setTimeout(() => {
+              if (!cancelled) {
+                silentRefreshRef.current = hasEntriesRef.current
+                setRefreshTick((t) => t + 1)
+              }
+            }, delayMs)
+          }
+        }
       }
     }
     load()
     return () => {
       cancelled = true
+      if (retryTimer != null) window.clearTimeout(retryTimer)
     }
   }, [offset, refreshTick])
 
-  const refresh = useCallback(() => setRefreshTick((t) => t + 1), [])
+  useEffect(() => {
+    const unsub = window.electronAPI?.onCatalogUpdated?.((event) => {
+      if (event.section !== 'schedule') return
+      if (event.weekOffset != null && event.weekOffset !== offset) return
+      silentRefreshRef.current = hasEntriesRef.current
+      setRefreshTick((t) => t + 1)
+    })
+    return () => unsub?.()
+  }, [offset])
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (hasEntriesRef.current) return
+      retryCountRef.current = 0
+      silentRefreshRef.current = false
+      setRefreshTick((t) => t + 1)
+    }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [])
+
+  const refresh = useCallback(() => {
+    retryCountRef.current = 0
+    silentRefreshRef.current = hasEntriesRef.current
+    setRefreshTick((t) => t + 1)
+  }, [])
 
   return { entries, loading, error, refresh }
 }

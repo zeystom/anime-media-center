@@ -1,6 +1,6 @@
 import assert from 'assert';
-import { extractEpisodeNumber, parseEpisodeDetails } from './electron/episodes.ts';
-import { cleanEpisodeTitle, cleanSeriesTitle } from './src/utils/format.ts';
+import { extractEpisodeNumber, parseEpisodeDetails } from '../electron/episodes.ts';
+import { cleanEpisodeTitle, cleanSeriesTitle } from '../src/utils/format.ts';
 
 const testCases = [
   // Original baseline tests:

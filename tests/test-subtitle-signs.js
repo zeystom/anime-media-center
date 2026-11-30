@@ -9,6 +9,7 @@ import { renderToString } from 'react-dom/server';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
 
 const bundleDir = path.join(__dirname, 'temp-subtitle-signs-bundle');
 
@@ -18,6 +19,7 @@ let TrackControls;
 let ffmpegMod;
 try {
   await build({
+    absWorkingDir: rootDir,
     entryPoints: [
       './electron/assSignsExtractor.ts',
       './electron/subtitleSearchHelpers.ts',
@@ -414,14 +416,14 @@ runTest('5.4 filterFontsForAss pads unmatched obfuscated TTFs up to 24 and drops
 });
 
 runTest('5.5 VideoPlayer autoAcquireTopSigns & explicit-OFF guards + dynamic User-Agent checks', () => {
-  const playerSrc = fs.readFileSync(path.join(__dirname, 'src/components/Player/VideoPlayer.tsx'), 'utf-8');
+  const playerSrc = fs.readFileSync(path.join(rootDir, 'src/components/Player/VideoPlayer.tsx'), 'utf-8');
   assert(playerSrc.includes('explicitTopSubOffRef'), 'VideoPlayer must track explicit Top Sub OFF choices');
   assert(playerSrc.includes('autoTriedSignsPathsRef'), 'VideoPlayer must avoid retrying auto-acquire repeatedly for the same file');
   assert(playerSrc.includes('activeMain.codec') && playerSrc.includes('\\.(ass|ssa)$/i'), 'Auto-acquire must skip when Main Sub is already ASS/SSA');
   assert(playerSrc.includes('r.matchScore >= 140'), 'Auto-acquire online download must require high-confidence ASS match');
   assert(playerSrc.includes('seasonPref.topSubtitleTrackId === null'), 'VideoPlayer must honor saved explicit null Top Sub preference');
 
-  const searchSrc = fs.readFileSync(path.join(__dirname, 'electron/subtitleSearch.ts'), 'utf-8');
+  const searchSrc = fs.readFileSync(path.join(rootDir, 'electron/subtitleSearch.ts'), 'utf-8');
   assert(!searchSrc.includes('Kaiko/3.2.1'), 'subtitleSearch.ts must not hardcode Kaiko/3.2.1');
   assert(!searchSrc.includes('Kaiko v3.2.1'), 'subtitleSearch.ts must not hardcode Kaiko v3.2.1');
   assert(searchSrc.includes('getKaikoUserAgent'), 'subtitleSearch.ts must use dynamic getKaikoUserAgent()');

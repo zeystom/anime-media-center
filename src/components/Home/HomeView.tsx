@@ -20,6 +20,8 @@ interface HomeViewProps {
   history: Record<string, PlaybackProgress>;
   userEntries: Record<number, UserLibraryEntry>;
   followedAnime?: FollowedAnime[];
+  libraryReady?: boolean;
+  isActive?: boolean;
   onPlayEpisode: (episode: Episode, startAt?: number) => void;
   onSelectCatalogItem: (item: RailItem) => void;
   onSelectLocalFolder: (folder: AnimeFolder) => void;
@@ -28,11 +30,11 @@ interface HomeViewProps {
   onWatchTrailer?: (target: TrailerModalTarget) => void;
 }
 
-function useRevealWhenNear(ref: React.RefObject<HTMLDivElement | null>, rootMargin = '500px 0px'): boolean {
-  const [revealed, setRevealed] = useState(() => typeof IntersectionObserver === 'undefined');
+function useRevealWhenNear(ref: React.RefObject<HTMLDivElement | null>, rootMargin = '500px 0px', ready = true): boolean {
+  const [revealed, setRevealed] = useState(false);
 
   useEffect(() => {
-    if (revealed) return;
+    if (!ready || revealed) return;
     const node = ref.current;
     if (!node || typeof IntersectionObserver === 'undefined') {
       setRevealed(true);
@@ -49,7 +51,7 @@ function useRevealWhenNear(ref: React.RefObject<HTMLDivElement | null>, rootMarg
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [ref, revealed, rootMargin]);
+  }, [ref, revealed, rootMargin, ready]);
 
   return revealed;
 }
@@ -60,6 +62,8 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   history,
   userEntries,
   followedAnime,
+  libraryReady = true,
+  isActive = true,
   onPlayEpisode,
   onSelectCatalogItem,
   onSelectLocalFolder,
@@ -71,9 +75,9 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   const genresRef = useRef<HTMLDivElement | null>(null);
   const allTimeRef = useRef<HTMLDivElement | null>(null);
 
-  const trendingVisible = useRevealWhenNear(trendingRef);
-  const genresVisible = useRevealWhenNear(genresRef);
-  const allTimeVisible = useRevealWhenNear(allTimeRef);
+  const trendingVisible = useRevealWhenNear(trendingRef, '500px 0px', libraryReady);
+  const genresVisible = useRevealWhenNear(genresRef, '500px 0px', libraryReady);
+  const allTimeVisible = useRevealWhenNear(allTimeRef, '500px 0px', libraryReady);
 
   const season = useCatalogSection('season', true);
   const trending = useCatalogSection('trending', trendingVisible);
@@ -162,6 +166,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
       {upNext && (
         <UpNextWidget
           data={upNext}
+          isActive={isActive}
           onPlay={onPlayEpisode}
           onOpenDetails={handleOpenUpNextDetails}
           onWatchTrailer={
@@ -181,6 +186,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
 
         <HomeSchedulePreview
           followedAnime={followedAnime}
+          isActive={isActive}
           onSelect={onSelectCatalogItem}
           onOpenSchedule={onOpenSchedule}
         />

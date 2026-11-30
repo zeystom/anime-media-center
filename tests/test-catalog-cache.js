@@ -126,12 +126,12 @@ function diskCacheFile(name) {
 let catalogInstanceId = 0;
 async function freshCatalog() {
   catalogInstanceId++;
-  return import(`./electron/catalog.ts?instance=${catalogInstanceId}`);
+  return import(`../electron/catalog.ts?instance=${catalogInstanceId}`);
 }
 let anizipInstanceId = 0;
 async function freshAniZip() {
   anizipInstanceId++;
-  return import(`./electron/aniZip.ts?instance=${anizipInstanceId}`);
+  return import(`../electron/aniZip.ts?instance=${anizipInstanceId}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -649,7 +649,7 @@ function anilistHandler(url, init) {
       assert.deepStrictEqual(initial.map((item) => item.anilistId), [9302]);
 
       // Age the component disk file beyond TTL_DETAILS_MS (24h)
-      const compFile = diskCacheFile('catalog_franchise_comp_v2_9301.json');
+      const compFile = diskCacheFile('catalog_franchise_comp_v3_9301.json');
       const parsed = JSON.parse(fs.readFileSync(compFile, 'utf-8'));
       parsed.fetchedAt = Date.now() - 25 * 60 * 60 * 1000;
       fs.writeFileSync(compFile, JSON.stringify(parsed, null, 2), 'utf-8');
@@ -659,6 +659,114 @@ function anilistHandler(url, init) {
       const stale = await reloaded.getCatalogFranchise(9301);
       assert.deepStrictEqual(stale.map((item) => item.anilistId), [9302]);
     }
+  });
+
+  await runTest('getCatalogFranchise excludes MUSIC nodes and non-franchise edges (OTHER/CONTAINS/COMPILATION)', async () => {
+    const catalog = await freshCatalog();
+    resetDiskCache();
+    resetFetchCalls();
+
+    const poisonedGraph = {
+      // Apothecary Diaries cluster (10001..10003) + loose OTHER link to Eve MV (10010) -> Chainsaw Man MV (10011) -> Chainsaw Man (10020)
+      10001: {
+        type: 'ANIME', format: 'TV',
+        edges: [
+          { relationType: 'SEQUEL', id: 10002 },
+          { relationType: 'SIDE_STORY', id: 10004 },
+          { relationType: 'SPIN_OFF', id: 10005 },
+          { relationType: 'SUMMARY', id: 10006 },
+          { relationType: 'ALTERNATIVE', id: 10007 },
+        ],
+      },
+      10002: {
+        type: 'ANIME', format: 'TV',
+        edges: [
+          { relationType: 'PREQUEL', id: 10001 },
+          { relationType: 'SEQUEL', id: 10003 },
+        ],
+      },
+      10003: {
+        type: 'ANIME', format: 'TV',
+        edges: [
+          { relationType: 'PREQUEL', id: 10002 },
+          { relationType: 'OTHER', id: 10010 },
+          { relationType: 'CONTAINS', id: 10030 },
+          { relationType: 'COMPILATION', id: 10031 },
+          // Even a SIDE_STORY pointing directly to a MUSIC MV must be excluded for TV root
+          { relationType: 'SIDE_STORY', id: 10012 },
+        ],
+      },
+      10004: { type: 'ANIME', format: 'ONA', edges: [{ relationType: 'PARENT', id: 10001 }] },
+      10005: { type: 'ANIME', format: 'SPECIAL', edges: [{ relationType: 'PARENT', id: 10001 }] },
+      10006: { type: 'ANIME', format: 'MOVIE', edges: [{ relationType: 'PARENT', id: 10001 }] },
+      10007: { type: 'ANIME', format: 'TV', edges: [{ relationType: 'ALTERNATIVE', id: 10001 }] },
+      10010: {
+        type: 'ANIME', format: 'MUSIC',
+        edges: [
+          { relationType: 'OTHER', id: 10003 },
+          { relationType: 'SEQUEL', id: 10011 },
+        ],
+      },
+      10011: {
+        type: 'ANIME', format: 'MUSIC',
+        edges: [
+          { relationType: 'PREQUEL', id: 10010 },
+          { relationType: 'OTHER', id: 10020 },
+        ],
+      },
+      10012: { type: 'ANIME', format: 'MUSIC', edges: [{ relationType: 'PARENT', id: 10003 }] },
+      10020: { type: 'ANIME', format: 'TV', edges: [{ relationType: 'OTHER', id: 10011 }] },
+      10030: { type: 'ANIME', format: 'MOVIE', edges: [] },
+      10031: { type: 'ANIME', format: 'TV_SHORT', edges: [] },
+
+      // Kaguya-sama cluster (11001..11002) with OTHER -> Oshi no Ko (11010 -> 11011) and OTHER -> Serenade MV (11012)
+      11001: {
+        type: 'ANIME', format: 'TV',
+        edges: [
+          { relationType: 'SEQUEL', id: 11002 },
+          { relationType: 'OTHER', id: 11010 },
+          { relationType: 'ADAPTATION', id: 19001 },
+        ],
+      },
+      11002: { type: 'ANIME', format: 'TV', edges: [{ relationType: 'PREQUEL', id: 11001 }] },
+      11010: {
+        type: 'ANIME', format: 'TV',
+        edges: [
+          { relationType: 'OTHER', id: 11001 },
+          { relationType: 'SEQUEL', id: 11011 },
+          { relationType: 'OTHER', id: 11012 },
+        ],
+      },
+      11011: { type: 'ANIME', format: 'TV', edges: [{ relationType: 'PREQUEL', id: 11010 }] },
+      11012: { type: 'ANIME', format: 'MUSIC', edges: [{ relationType: 'OTHER', id: 11010 }] },
+      // MANGA bridge that links both a real OVA (11003) and a MUSIC PV (11013) via ADAPTATION
+      19001: {
+        type: 'MANGA', format: 'MANGA',
+        edges: [
+          { relationType: 'ADAPTATION', id: 11001 },
+          { relationType: 'ADAPTATION', id: 11003 },
+          { relationType: 'ADAPTATION', id: 11013 },
+        ],
+      },
+      11003: { type: 'ANIME', format: 'OVA', edges: [{ relationType: 'ADAPTATION', id: 19001 }] },
+      11013: { type: 'ANIME', format: 'MUSIC', edges: [{ relationType: 'ADAPTATION', id: 19001 }] },
+    };
+
+    fetchHandler = makeGraphHandler(poisonedGraph);
+
+    const apothecaryRelated = await catalog.getCatalogFranchise(10003);
+    assert.deepStrictEqual(
+      apothecaryRelated.map((item) => item.anilistId),
+      [10001, 10002, 10004, 10005, 10006, 10007],
+      'must preserve all true franchise relations while excluding MUSIC, OTHER, CONTAINS, and COMPILATION crossovers'
+    );
+
+    const kaguyaRelated = await catalog.getCatalogFranchise(11001);
+    assert.deepStrictEqual(
+      kaguyaRelated.map((item) => item.anilistId),
+      [11002, 11003],
+      'must exclude Oshi no Ko (OTHER crossover) and MUSIC PVs even across MANGA bridges'
+    );
   });
 }
 
@@ -923,6 +1031,102 @@ await runTest('getAiringWeekRange math (Monday 00:00 local, 7 days, offset)', as
       'offset-1 week must contain exactly its own entries, sorted by airingAt'
     );
     assert.strictEqual(items[1].airingAt, r1.from + 1000);
+  });
+
+  await runTest('getAiringSchedule rejects previous-week disk cache, avoids caching empty schedules, and emits catalog update events', async () => {
+    const prevWeekCatalog = await freshCatalog();
+    resetDiskCache();
+    resetFetchCalls();
+
+    // Seed a cache file that is still inside the 10-min TTL, but contains last week's timestamps.
+    fs.mkdirSync(METADATA_CACHE_DIR, { recursive: true });
+    fs.writeFileSync(
+      diskCacheFile('catalog_schedule_jp_0.json'),
+      JSON.stringify({
+        fetchedAt: Date.now() - 60_000,
+        data: [
+          {
+            anilistId: 699,
+            idMal: 1699,
+            title: 'Previous Week Show',
+            posterUrl: null,
+            episode: 12,
+            airingAt: r0.from - 3600,
+          },
+        ],
+      }),
+      'utf-8'
+    );
+
+    const events = [];
+    prevWeekCatalog.setCatalogUpdatedListener((ev) => events.push(ev));
+    try {
+      const rolled = await prevWeekCatalog.getAiringSchedule(0);
+      assert.ok(anilistCalls().length >= 1, 'previous-week disk cache must be ignored in favor of a live fetch');
+      assert.ok(rolled.every((item) => item.airingAt >= r0.from && item.airingAt < r0.to));
+      assert.strictEqual(rolled.length, 3, 'live current-week entries must replace stale previous-week cache');
+      assert.deepStrictEqual(events, [{ section: 'schedule', weekOffset: 0 }]);
+
+      // Empty schedule fetch must NOT be cached cleanly and must NOT emit an update event.
+      const savedScheduleFixture = SCHEDULE_FIXTURE;
+      try {
+        const emptyCatalog = await freshCatalog();
+        resetDiskCache();
+        resetFetchCalls();
+        SCHEDULE_FIXTURE = [];
+        const emptyEvents = [];
+        emptyCatalog.setCatalogUpdatedListener((ev) => emptyEvents.push(ev));
+        const firstEmpty = await emptyCatalog.getAiringSchedule(0);
+        assert.deepStrictEqual(firstEmpty, []);
+        assert.strictEqual(emptyEvents.length, 0);
+        const callsAfterFirstEmpty = anilistCalls().length;
+        await emptyCatalog.getAiringSchedule(0);
+        assert.ok(anilistCalls().length > callsAfterFirstEmpty, 'empty schedule must not be cached for 10 min');
+        emptyCatalog.setCatalogUpdatedListener(null);
+      } finally {
+        SCHEDULE_FIXTURE = savedScheduleFixture;
+      }
+
+      // Stale-while-revalidate refresh with valid current-week cache notifies listener when refresh lands.
+      const swrCatalog = await freshCatalog();
+      resetDiskCache();
+      resetFetchCalls();
+      fs.mkdirSync(METADATA_CACHE_DIR, { recursive: true });
+      fs.writeFileSync(
+        diskCacheFile('catalog_schedule_jp_0.json'),
+        JSON.stringify({
+          fetchedAt: Date.now() - 15 * 60 * 1000, // stale (>10m) but valid for current week [r0.from, r0.to)
+          data: [
+            {
+              anilistId: 701,
+              idMal: 1701,
+              title: 'Cached This Week Show',
+              posterUrl: null,
+              episode: 1,
+              airingAt: r0.from + 50,
+            },
+          ],
+        }),
+        'utf-8'
+      );
+      const swrEvents = [];
+      let resolveSwr;
+      const swrDone = new Promise((resolve) => {
+        resolveSwr = resolve;
+      });
+      swrCatalog.setCatalogUpdatedListener((ev) => {
+        swrEvents.push(ev);
+        resolveSwr();
+      });
+      const immediate = await swrCatalog.getAiringSchedule(0);
+      assert.strictEqual(immediate[0].anilistId, 701, 'SWR should return current-week stale cache immediately');
+      assert.strictEqual(anilistCalls().length, 0, 'SWR must defer refresh without blocking initial render');
+      await Promise.race([swrDone, new Promise((resolve) => setTimeout(resolve, 6000))]);
+      assert.deepStrictEqual(swrEvents, [{ section: 'schedule', weekOffset: 0 }]);
+      swrCatalog.setCatalogUpdatedListener(null);
+    } finally {
+      prevWeekCatalog.setCatalogUpdatedListener(null);
+    }
   });
 }
 
@@ -1551,7 +1755,7 @@ const FRIEREN_PAYLOAD = {
 }
 
 {
-  const { getKitsuMetadata } = await import('./electron/kitsu.ts');
+  const { getKitsuMetadata } = await import('../electron/kitsu.ts');
   fetchHandler = (url) => {
     if (url.startsWith('https://graphql.anilist.co')) {
       return jsonResponse(200, {
@@ -1906,7 +2110,10 @@ const FRIEREN_PAYLOAD = {
       if (url.includes('anilist_id=145139')) {
         return jsonResponse(200, {
           mappings: { thetvdb_id: 348545, imdb_id: 'tt9335498', kitsu_id: 45866 },
-          images: [{ coverType: 'Fanart', url: 'https://artworks.thetvdb.com/banners/v4/series/348545/backgrounds/series.jpg' }],
+          images: [
+            { coverType: 'Fanart', url: 'https://artworks.thetvdb.com/banners/v4/series/348545/backgrounds/series.jpg' },
+            { coverType: 'Clearlogo', url: 'https://artworks.thetvdb.com/banners/v4/series/348545/clearlogo/logo.png' },
+          ],
           episodes: { '1': { seasonNumber: 4, episode: '1', title: { en: 'Someone`s Dream' } } },
         });
       }
@@ -1926,6 +2133,8 @@ const FRIEREN_PAYLOAD = {
     assert.strictEqual(fast.tvdbSeasonBannerUrl, 'https://artworks.thetvdb.com/banners/v4/season/1987357/backgrounds/68e6b0410943d.jpg');
     assert.strictEqual(fast.kitsuBannerUrl, 'https://media.kitsu.app/anime/45866/cover_image/s4.jpg');
     assert.strictEqual(fast.bannerUrl, 'https://images.metahub.space/background/large/tt9335498/img');
+    assert.strictEqual(fast.logoUrl, 'https://images.metahub.space/logo/medium/tt9335498/img');
+    assert.strictEqual(fast.fallbackLogoUrl, 'https://artworks.thetvdb.com/banners/v4/series/348545/clearlogo/logo.png');
     assert.ok(fs.existsSync(diskCacheFile('tvdb_season_cache_v1.json')), 'TVDB season cache must persist on disk');
 
     // Second call with offline fetch confirms cached TVDB season banner & metadata
@@ -1934,6 +2143,8 @@ const FRIEREN_PAYLOAD = {
     fetchHandler = () => jsonResponse(404, {});
     const cachedFast = await reloaded.getFastHeroBannerSources(145139);
     assert.strictEqual(cachedFast.tvdbSeasonBannerUrl, 'https://artworks.thetvdb.com/banners/v4/season/1987357/backgrounds/68e6b0410943d.jpg');
+    assert.strictEqual(cachedFast.logoUrl, 'https://images.metahub.space/logo/medium/tt9335498/img');
+    assert.strictEqual(cachedFast.fallbackLogoUrl, 'https://artworks.thetvdb.com/banners/v4/series/348545/clearlogo/logo.png');
     assert.strictEqual(fetchCalls.filter((c) => c.url.includes('thetvdb.com')).length, 0, 'cached TVDB season banner must hit 0 TVDB requests on reload');
   });
 }
@@ -2073,7 +2284,7 @@ const FRIEREN_PAYLOAD = {
 
 // --- GROUP 10: userLibrary ---------------------------------------------------------
 {
-  const { UserLibrary } = await import('./electron/userLibrary.ts');
+  const { UserLibrary } = await import('../electron/userLibrary.ts');
   const libDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amc-library-test-'));
   const libFile = path.join(libDir, 'user-library.json');
 

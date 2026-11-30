@@ -5,6 +5,7 @@ import type { CatalogTrailer } from '../../types';
 import type { LocalBadgeState } from '../../hooks/useLocalStatus';
 import { useCardActions } from '../../contexts/CardActionsContext';
 import { isScrollActive, markScrollActivity } from '../../utils/scrollState';
+import { resolveMediaBadge, type MediaBadgeInfo } from '../../utils/mediaBadges';
 import { StatusBadges } from './StatusBadges';
 import {
   computeAbsoluteHoverCardPosition,
@@ -35,6 +36,7 @@ export interface HoverCardData {
   isLocal?: boolean;
   localEpisodesCount?: number | null;
   hasDubAudio?: boolean;
+  mediaBadge?: MediaBadgeInfo | null;
 }
 
 export interface AnimeHoverCardPortalProps {
@@ -75,10 +77,19 @@ function computeTransformOrigin(
 const hoverAnchorRegistry = new WeakMap<HTMLElement, () => void>();
 const pendingHoverCancelRegistry = new Set<() => void>();
 const lastPointerPos = { x: 0, y: 0, active: false };
+let primaryPointerDown = false;
 let scrollSettleTimer: number | null = null;
 let scrollTrackerInstalled = false;
 
+export function isPrimaryPointerDown(): boolean {
+  return primaryPointerDown;
+}
+
 function cancelAllPendingHoverTimers(): void {
+  if (scrollSettleTimer != null) {
+    window.clearTimeout(scrollSettleTimer);
+    scrollSettleTimer = null;
+  }
   if (pendingHoverCancelRegistry.size === 0) return;
   for (const cancelFn of [...pendingHoverCancelRegistry]) {
     cancelFn();
@@ -100,7 +111,7 @@ export function scheduleScrollSettleHoverCheck(delayMs = 170): void {
   }
   scrollSettleTimer = window.setTimeout(() => {
     scrollSettleTimer = null;
-    if (!lastPointerPos.active || document.hidden) return;
+    if (primaryPointerDown || !lastPointerPos.active || document.hidden) return;
     if (isScrollActive()) {
       scheduleScrollSettleHoverCheck(60);
       return;
@@ -117,6 +128,34 @@ export function scheduleScrollSettleHoverCheck(delayMs = 170): void {
 function ensureScrollHoverTracker(): void {
   if (scrollTrackerInstalled || typeof window === 'undefined' || typeof document === 'undefined') return;
   scrollTrackerInstalled = true;
+
+  window.addEventListener(
+    'pointerdown',
+    (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      primaryPointerDown = true;
+      cancelAllPendingHoverTimers();
+    },
+    { capture: true, passive: true },
+  );
+
+  window.addEventListener(
+    'pointerup',
+    (event: PointerEvent) => {
+      if (event.button === 0 || primaryPointerDown) {
+        primaryPointerDown = false;
+      }
+    },
+    { capture: true, passive: true },
+  );
+
+  window.addEventListener(
+    'pointercancel',
+    () => {
+      primaryPointerDown = false;
+    },
+    { capture: true, passive: true },
+  );
 
   window.addEventListener(
     'pointermove',
@@ -148,6 +187,7 @@ function ensureScrollHoverTracker(): void {
   });
 
   window.addEventListener('blur', () => {
+    primaryPointerDown = false;
     lastPointerPos.active = false;
   });
 
@@ -256,9 +296,18 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
   const [isClosing, setIsClosing] = useState(false);
   const wasOpenRef = useRef(false);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerDownOnCardRef = useRef(false);
+  const pointerDownClearTimerRef = useRef<number | null>(null);
   const onExitedRef = useRef(onExited);
   onExitedRef.current = onExited;
   const bannerImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => () => {
+    if (pointerDownClearTimerRef.current != null) {
+      window.clearTimeout(pointerDownClearTimerRef.current);
+      pointerDownClearTimerRef.current = null;
+    }
+  }, []);
 
   // Reset image fallback chain whenever the displayed title/artwork changes
   useEffect(() => {
@@ -420,10 +469,10 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
     if (!anchorEl) return;
     const rect = anchorEl.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
-    const renderedRect = cardRef.current?.getBoundingClientRect();
+    const el = cardRef.current;
     const cardSize = {
-      width: renderedRect && renderedRect.width > 0 ? renderedRect.width : DEFAULT_CARD_SIZE.width,
-      height: renderedRect && renderedRect.height > 0 ? renderedRect.height : DEFAULT_CARD_SIZE.height,
+      width: el && el.offsetWidth > 0 ? el.offsetWidth : DEFAULT_CARD_SIZE.width,
+      height: el && el.offsetHeight > 0 ? el.offsetHeight : DEFAULT_CARD_SIZE.height,
     };
     const nextPlacement = buildPlacement(anchorEl, resolvedPortalRoot, cardSize);
     lastPlacementRef.current = nextPlacement;
@@ -442,12 +491,40 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
 
   // Dismiss cleanly when scrolling this container/rail, resizing, losing window focus, or pressing Escape
   useEffect(() => {
-    if (!open) return;
-    const handleDismiss = () => onClose();
+    if (!open) {
+      pointerDownOnCardRef.current = false;
+      return;
+    }
+    const handleDismiss = () => {
+      if (pointerDownOnCardRef.current) return;
+      onClose();
+    };
+    const handleImmediateDismiss = () => {
+      pointerDownOnCardRef.current = false;
+      onClose();
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
+        pointerDownOnCardRef.current = false;
         onClose();
+      }
+    };
+    const handleGlobalPointerEnd = (event: PointerEvent) => {
+      if (!pointerDownOnCardRef.current) return;
+      const endedInsideCard =
+        event.type === 'pointerup' &&
+        Boolean(event.target instanceof Node && cardRef.current?.contains(event.target));
+      if (pointerDownClearTimerRef.current != null) {
+        window.clearTimeout(pointerDownClearTimerRef.current);
+      }
+      // Keep true across the synchronous click event that immediately follows pointerup.
+      pointerDownClearTimerRef.current = window.setTimeout(() => {
+        pointerDownClearTimerRef.current = null;
+        pointerDownOnCardRef.current = false;
+      }, 0);
+      if (!endedInsideCard) {
+        onPointerLeaveCard();
       }
     };
     const scrollTarget = portalTarget;
@@ -461,8 +538,10 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
       railTarget.addEventListener('scroll', handleDismiss, { passive: true });
     }
     window.addEventListener('resize', handleDismiss, { passive: true });
-    window.addEventListener('blur', handleDismiss);
+    window.addEventListener('blur', handleImmediateDismiss);
     window.addEventListener('keydown', handleKeyDown, { capture: true });
+    window.addEventListener('pointerup', handleGlobalPointerEnd, { capture: true });
+    window.addEventListener('pointercancel', handleGlobalPointerEnd, { capture: true });
     return () => {
       if (scrollTarget) {
         scrollTarget.removeEventListener('scroll', handleDismiss);
@@ -473,10 +552,12 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
         railTarget.removeEventListener('scroll', handleDismiss);
       }
       window.removeEventListener('resize', handleDismiss);
-      window.removeEventListener('blur', handleDismiss);
+      window.removeEventListener('blur', handleImmediateDismiss);
       window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('pointerup', handleGlobalPointerEnd, true);
+      window.removeEventListener('pointercancel', handleGlobalPointerEnd, true);
     };
-  }, [open, onClose, portalTarget, anchorEl]);
+  }, [open, onClose, onPointerLeaveCard, portalTarget, anchorEl]);
 
   const followed = isFollowed(data.anilistId);
   const favoured = isFavourite(data.anilistId, data.title);
@@ -569,11 +650,13 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
 
   const isWatchableNow = Boolean(data.isLocal || data.badgeState?.isOnPc);
   const hasTopBadges = Boolean(
-    data.hasDubAudio ||
+    data.mediaBadge ||
+      data.hasDubAudio ||
       (data.badgeState &&
         (data.badgeState.isDownloading ||
           data.badgeState.isOnPc ||
           data.badgeState.isWatched ||
+          Boolean(data.badgeState.mediaBadge || data.badgeState.hasDubAudio) ||
           (data.badgeState.releaseBadges?.length ?? 0) > 0)),
   );
 
@@ -592,11 +675,29 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
       data-hover-preview="true"
       aria-label={`${data.title} quick preview`}
       onMouseEnter={open ? onPointerEnterCard : undefined}
-      onMouseLeave={open ? onPointerLeaveCard : undefined}
+      onMouseLeave={
+        open
+          ? () => {
+              if (!pointerDownOnCardRef.current) onPointerLeaveCard();
+            }
+          : undefined
+      }
       onWheel={handleWheelOnCard}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (e.button === 0 && open) {
+          if (pointerDownClearTimerRef.current != null) {
+            window.clearTimeout(pointerDownClearTimerRef.current);
+            pointerDownClearTimerRef.current = null;
+          }
+          pointerDownOnCardRef.current = true;
+          onPointerEnterCard();
+        }
+      }}
       onClick={(e) => {
         e.stopPropagation();
-        if (!open) return;
+        if (!open && !pointerDownOnCardRef.current) return;
+        pointerDownOnCardRef.current = false;
         onClose();
         onPrimaryClick();
       }}
@@ -676,12 +777,28 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
 
         {hasTopBadges && (
           <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex flex-wrap items-center gap-1.5">
-            {data.hasDubAudio && (
-              <span className="rounded-md border border-emerald-400/40 bg-emerald-600/90 px-1.5 py-0.5 text-[9px] font-extrabold text-white shadow-md backdrop-blur">
-                DUB
-              </span>
-            )}
-            {data.badgeState && <StatusBadges state={data.badgeState} size="sm" />}
+            {data.badgeState ? (
+              <StatusBadges state={data.badgeState} size="sm" />
+            ) : (() => {
+              const fallbackBadge = data.mediaBadge ?? resolveMediaBadge({ hasDubAudio: data.hasDubAudio });
+              if (!fallbackBadge) return null;
+              const pillTone =
+                fallbackBadge.tone === 'ai'
+                  ? 'border-indigo-400/40 bg-indigo-600/90 text-white'
+                  : fallbackBadge.tone === 'cc'
+                    ? 'border-fuchsia-400/40 bg-fuchsia-600/90 text-white'
+                    : fallbackBadge.tone === 'dub'
+                      ? 'border-emerald-400/40 bg-emerald-600/90 text-white'
+                      : 'border-white/15 bg-black/75 text-rose-200';
+              return (
+                <span
+                  title={fallbackBadge.tooltip}
+                  className={`rounded-md border px-1.5 py-0.5 text-[9px] font-extrabold shadow-md backdrop-blur ${pillTone}`}
+                >
+                  {fallbackBadge.shortLabel}
+                </span>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -695,12 +812,53 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
           {data.title}
         </h3>
 
+        {/* Metadata Info Row */}
+        {metadataTokens.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] font-semibold text-zinc-200">
+            {metadataTokens.map((token, idx) => (
+              <React.Fragment key={token.key}>
+                {idx > 0 && <span className="text-zinc-500">·</span>}
+                <span
+                  className={
+                    token.isScore
+                      ? 'inline-flex items-center gap-1 font-bold text-amber-300'
+                      : 'text-zinc-200'
+                  }
+                >
+                  {token.isScore && <Star className="h-3 w-3 fill-amber-400 text-amber-400" />}
+                  {token.label}
+                </span>
+              </React.Fragment>
+            ))}
+          </div>
+        )}
+
+        {/* Synopsis */}
+        <p className="mt-2 text-xs leading-relaxed text-zinc-400 line-clamp-4">
+          {cleanDescription || 'Open to explore episodes, audio tracks, and release downloads.'}
+        </p>
+
+        {/* Genre Chips */}
+        {visibleGenres.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {visibleGenres.map((genre) => (
+              <span
+                key={genre}
+                className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-semibold text-zinc-300"
+              >
+                {genre}
+              </span>
+            ))}
+          </div>
+        )}
+
         {/* Quick Actions Bar */}
-        <div className="mt-3 flex items-center gap-1.5">
+        <div className="mt-3.5 flex items-center gap-1.5">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              pointerDownOnCardRef.current = false;
               onClose();
               onPrimaryClick();
             }}
@@ -714,6 +872,7 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              pointerDownOnCardRef.current = false;
               onClose();
               watchTrailer({
                 title: data.title,
@@ -789,46 +948,6 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
             </>
           )}
         </div>
-
-        {/* Metadata Info Row */}
-        {metadataTokens.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] font-semibold text-zinc-200">
-            {metadataTokens.map((token, idx) => (
-              <React.Fragment key={token.key}>
-                {idx > 0 && <span className="text-zinc-500">·</span>}
-                <span
-                  className={
-                    token.isScore
-                      ? 'inline-flex items-center gap-1 font-bold text-amber-300'
-                      : 'text-zinc-200'
-                  }
-                >
-                  {token.isScore && <Star className="h-3 w-3 fill-amber-400 text-amber-400" />}
-                  {token.label}
-                </span>
-              </React.Fragment>
-            ))}
-          </div>
-        )}
-
-        {/* Synopsis */}
-        <p className="mt-2 text-xs leading-relaxed text-zinc-400 line-clamp-4">
-          {cleanDescription || 'Open to explore episodes, audio tracks, and release downloads.'}
-        </p>
-
-        {/* Genre Chips */}
-        {visibleGenres.length > 0 && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            {visibleGenres.map((genre) => (
-              <span
-                key={genre}
-                className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-semibold text-zinc-300"
-              >
-                {genre}
-              </span>
-            ))}
-          </div>
-        )}
       </div>
     </div>,
     containerTarget,

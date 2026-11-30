@@ -6,6 +6,7 @@ import esbuild from 'esbuild';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
 
 console.log('================================================================');
 console.log('   RUNNING COMPREHENSIVE KAIKO UPDATER TEST SUITE               ');
@@ -37,7 +38,7 @@ const bundle = await esbuild.build({
       export { StorageService } from './electron/storage.ts';
       export { formatReleaseNotesHtml, convertMarkdownToHtml, sanitizeReleaseNotesHtml } from './src/utils/releaseNotes.ts';
     `,
-    resolveDir: process.cwd(),
+    resolveDir: rootDir,
     sourcefile: 'test-updater-entry.ts',
   },
   bundle: true,
@@ -62,7 +63,7 @@ const bundle = await esbuild.build({
       name: 'mock-electron',
       setup(build) {
         build.onResolve({ filter: /^electron$/ }, () => {
-          return { path: path.join(process.cwd(), 'test-mock-electron.js') };
+          return { path: path.join(__dirname, 'test-mock-electron.js') };
         });
       },
     },
@@ -161,7 +162,7 @@ runTest('2.3 updateSettings persists updater preferences', () => {
 // 3. Static Analysis of SettingsModal.tsx
 console.log('\n--- TEST SUITE 3: SettingsModal.tsx Updater Integration Invariants ---');
 
-const settingsModalSrc = fs.readFileSync(path.join(__dirname, 'src', 'components', 'SettingsModal.tsx'), 'utf-8');
+const settingsModalSrc = fs.readFileSync(path.join(rootDir, 'src', 'components', 'SettingsModal.tsx'), 'utf-8');
 
 runTest('3.1 SettingsModal renders version inscription in the corner', () => {
   assert(
@@ -216,7 +217,7 @@ runTest('3.5 SettingsModal preserves modal accessibility attributes', () => {
 // 4. Static Analysis of UpdatePromptModal.tsx
 console.log('\n--- TEST SUITE 4: UpdatePromptModal.tsx Invariants ---');
 
-const updatePromptModalSrc = fs.readFileSync(path.join(__dirname, 'src', 'components', 'UpdatePromptModal.tsx'), 'utf-8');
+const updatePromptModalSrc = fs.readFileSync(path.join(rootDir, 'src', 'components', 'UpdatePromptModal.tsx'), 'utf-8');
 
 runTest('4.1 UpdatePromptModal has choice to update or not', () => {
   assert(updatePromptModalSrc.includes('Update Now'), 'Must have "Update Now" choice button');
@@ -255,7 +256,7 @@ runTest('4.4 UpdatePromptModal renders release notes with rich HTML / Markdown f
 // 5. Static Analysis of App.tsx
 console.log('\n--- TEST SUITE 5: App.tsx Startup Update Integration ---');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'src', 'App.tsx'), 'utf-8');
+const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf-8');
 
 runTest('5.1 App.tsx renders UpdatePromptModal when startup update is found', () => {
   assert(appSrc.includes('UpdatePromptModal'), 'App.tsx must import and render UpdatePromptModal');
@@ -265,8 +266,8 @@ runTest('5.1 App.tsx renders UpdatePromptModal when startup update is found', ()
 // 6. Main Process & Preload API Invariants
 console.log('\n--- TEST SUITE 6: IPC & Preload Channel Invariants ---');
 
-const preloadSrc = fs.readFileSync(path.join(__dirname, 'electron', 'preload.ts'), 'utf-8');
-const mainSrc = fs.readFileSync(path.join(__dirname, 'electron', 'main.ts'), 'utf-8');
+const preloadSrc = fs.readFileSync(path.join(rootDir, 'electron', 'preload.ts'), 'utf-8');
+const mainSrc = fs.readFileSync(path.join(rootDir, 'electron', 'main.ts'), 'utf-8');
 
 runTest('6.1 Preload exposes updater API methods', () => {
   assert(preloadSrc.includes('getAppVersion'), 'Preload must expose getAppVersion');
@@ -290,7 +291,7 @@ runTest('6.2 Main process handles updater IPC channels and startup check', () =>
 // 7. Package.json publish configuration
 console.log('\n--- TEST SUITE 7: package.json publish configuration ---');
 
-const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf-8'));
+const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
 
 runTest('7.1 package.json includes github publish config for zeystom/anime-media-center', () => {
   assert(Array.isArray(pkg.build?.publish), 'build.publish must be an array');
@@ -307,10 +308,10 @@ runTest('7.2 electron-updater dependency is present', () => {
 // 8. Robustness & State Synchronization Invariants
 console.log('\n--- TEST SUITE 8: Robustness & State Synchronization Invariants ---');
 
-const updaterSrc = fs.readFileSync(path.join(__dirname, 'electron', 'updater.ts'), 'utf-8');
+const updaterSrc = fs.readFileSync(path.join(rootDir, 'electron', 'updater.ts'), 'utf-8');
 
 runTest('8.1 dev-app-update.yml exists with GitHub feed config for dev testing', () => {
-  const devYmlPath = path.join(__dirname, 'dev-app-update.yml');
+  const devYmlPath = path.join(rootDir, 'dev-app-update.yml');
   assert(fs.existsSync(devYmlPath), 'dev-app-update.yml must exist');
   const devYml = fs.readFileSync(devYmlPath, 'utf-8');
   assert(devYml.includes('provider: github'), 'dev-app-update.yml must specify github provider');
@@ -341,7 +342,7 @@ runTest('8.5 updater.ts handles non-200 HTTP responses in update check gracefull
 // 9. Static Analysis & Simulation of Modal Escape Routing Invariants
 console.log('\n--- TEST SUITE 9: SettingsModal & AnimeDetailView Escape Routing Invariants ---');
 
-const animeDetailSrc = fs.readFileSync(path.join(__dirname, 'src', 'components', 'AnimeDetail', 'AnimeDetailView.tsx'), 'utf-8');
+const animeDetailSrc = fs.readFileSync(path.join(rootDir, 'src', 'components', 'AnimeDetail', 'AnimeDetailView.tsx'), 'utf-8');
 
 runTest('9.1 SettingsModal handles Escape in capture phase with stopPropagation', () => {
   assert(

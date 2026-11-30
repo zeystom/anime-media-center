@@ -2,7 +2,7 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { computeDiskUsage, computeFoldersDiskSpace, computeStorageOverview, deleteAnime, deleteEpisodes } from './electron/libraryManager.ts';
+import { computeDiskUsage, computeFoldersDiskSpace, computeStorageOverview, deleteAnime, deleteEpisodes } from '../electron/libraryManager.ts';
 
 console.log('Testing libraryManager disk usage + explicit deletion (offline sandbox)...');
 

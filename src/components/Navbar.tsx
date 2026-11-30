@@ -3,6 +3,7 @@ import { House, Compass, Film, CalendarDays, HardDrive, Sparkles, Settings as Se
 import { useCatalogSearch, type RailItem } from '../hooks/useCatalog';
 import { resolveNotificationActionMeta, type AppNotification, type NotificationActionType } from '../types/notifications';
 import { setNotificationDrawerOpen, subscribeToastArrival } from './Toast';
+import { FadeImage } from './common/FadeImage';
 
 export type AppTab = 'home' | 'discover' | 'library' | 'schedule' | 'downloads' | 'whisper';
 
@@ -250,7 +251,7 @@ const NotificationRow: React.FC<{
     >
       {item.posterUrl ? (
         <div className="relative mt-0.5 h-12 w-9 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-zinc-900 shadow-sm">
-          <img src={item.posterUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
+          <FadeImage src={item.posterUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
           <div className={`absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-md border border-black/40 backdrop-blur-md ${toneClass}`}>
             {renderGlyph(true)}
           </div>
@@ -527,11 +528,12 @@ const NavbarImpl: React.FC<NavbarProps> = ({
                 visibility: initialBackdropProgress <= 0.001 ? 'hidden' : 'visible',
               }}
             >
-              <img
+              <FadeImage
                 src={backdropImage}
                 alt=""
                 loading="eager"
                 decoding="async"
+                fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
                 className={`h-full w-full object-cover [transform:scale(1.25)_translateZ(0)] ${backdropMode === 'anime' ? 'blur-[7px] saturate-125' : 'blur-[14px] saturate-150'}`}
               />
             </div>
@@ -577,13 +579,13 @@ const NavbarImpl: React.FC<NavbarProps> = ({
         {searchOpen && !query.trim() && recentSearches.length > 0 && <div className="glass-dropdown animate-pop-in absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-2xl p-1.5">
           <p className="flex items-center gap-1.5 px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wider text-zinc-500"><History className="h-3 w-3" /> Recent</p>
           {recentSearches.map((item) => <button key={item.anilistId} onClick={() => { recordRecentSearch(item); onSelectSearchItem(item); setQuery(''); setSearchOpen(false) }} onMouseEnter={() => armWarm(item.anilistId)} onMouseLeave={() => cancelWarm(item.anilistId)} className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-white/[0.07]">
-            <span className="h-12 w-9 shrink-0 overflow-hidden rounded-md bg-zinc-900">{item.posterUrl && <img src={item.posterUrl} alt="" className="h-full w-full object-cover" />}</span>
+            <span className="h-12 w-9 shrink-0 overflow-hidden rounded-md bg-zinc-900">{item.posterUrl && <FadeImage src={item.posterUrl} alt="" className="h-full w-full object-cover" />}</span>
             <span className="min-w-0"><span className="block truncate text-xs font-semibold text-zinc-100">{item.title}</span><span className="mt-1 block text-[10px] text-zinc-500">{item.seasonYear ?? 'Anime'}{item.format ? ` · ${item.format}` : ''}</span></span>
           </button>)}
         </div>}
         {searchOpen && query.trim() && <div className="glass-dropdown animate-pop-in absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-2xl p-1.5">
           {loading ? <p className="px-3 py-4 text-xs text-zinc-500">Searching…</p> : results.length === 0 ? <p className="px-3 py-4 text-xs text-zinc-500">No matching anime</p> : results.slice(0, 7).map((item) => <button key={item.anilistId} onClick={() => { recordRecentSearch(item); onSelectSearchItem(item); setQuery(''); setSearchOpen(false) }} onMouseEnter={() => armWarm(item.anilistId)} onMouseLeave={() => cancelWarm(item.anilistId)} className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-white/[0.07]">
-            <span className="h-12 w-9 shrink-0 overflow-hidden rounded-md bg-zinc-900">{item.posterUrl && <img src={item.posterUrl} alt="" className="h-full w-full object-cover" />}</span>
+            <span className="h-12 w-9 shrink-0 overflow-hidden rounded-md bg-zinc-900">{item.posterUrl && <FadeImage src={item.posterUrl} alt="" className="h-full w-full object-cover" />}</span>
             <span className="min-w-0"><span className="block truncate text-xs font-semibold text-zinc-100">{item.title}</span><span className="mt-1 block text-[10px] text-zinc-500">{item.seasonYear ?? 'Anime'}{item.format ? ` · ${item.format}` : ''}</span></span>
           </button>)}
         </div>}

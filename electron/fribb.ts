@@ -32,6 +32,7 @@ function normalizeImdbId(raw: unknown): string | null {
 let indexById = new Map<number, FribbIds>();
 let loadedAt = 0;
 let loadPromise: Promise<Map<number, FribbIds>> | null = null;
+let downloadInFlight: Promise<Map<number, FribbIds>> | null = null;
 let lastDownloadAttemptAt = 0;
 let kitsuToAnilist: Map<number, number> | null = null;
 let kitsuReverseBuiltAt = 0;
@@ -102,9 +103,33 @@ async function downloadIndex(): Promise<Map<number, FribbIds>> {
   return map;
 }
 
+function ensureDownloadInFlight(): Promise<Map<number, FribbIds>> | null {
+  if (downloadInFlight) return downloadInFlight;
+  if (Date.now() - lastDownloadAttemptAt <= FRIBB_RETRY_BACKOFF_MS) return null;
+  lastDownloadAttemptAt = Date.now();
+  const task = downloadIndex()
+    .then((fresh) => {
+      indexById = fresh;
+      loadedAt = Date.now();
+      writeDiskIndex(fresh);
+      return fresh;
+    })
+    .catch((err: any) => {
+      console.warn('[Fribb] index refresh failed:', err?.message || err);
+      return indexById;
+    })
+    .finally(() => {
+      if (downloadInFlight === task) downloadInFlight = null;
+    });
+  downloadInFlight = task;
+  return task;
+}
+
 /**
  * Loads the index: the disk copy is served instantly and refreshed in the
- * background when stale. Never throws — an empty map is a valid fallback.
+ * background when stale. On cold start without a disk cache, waits briefly
+ * for the initial download so first-run lookups don't immediately miss IDs.
+ * Never throws — an empty map is a valid fallback.
  */
 export async function getFribbIndex(): Promise<Map<number, FribbIds>> {
   if (indexById.size > 0 && Date.now() - loadedAt < FRIBB_REFRESH_MS) return indexById;
@@ -116,15 +141,17 @@ export async function getFribbIndex(): Promise<Map<number, FribbIds>> {
         loadedAt = disk.fetchedAt;
       }
       if (!disk || Date.now() - disk.fetchedAt > FRIBB_REFRESH_MS) {
-        if (Date.now() - lastDownloadAttemptAt > FRIBB_RETRY_BACKOFF_MS) {
-          lastDownloadAttemptAt = Date.now();
-          void downloadIndex()
-            .then((fresh) => {
-              indexById = fresh;
-              loadedAt = Date.now();
-              writeDiskIndex(fresh);
-            })
-            .catch((err: any) => console.warn('[Fribb] index refresh failed:', err?.message || err));
+        const pendingDownload = ensureDownloadInFlight();
+        if (indexById.size === 0 && pendingDownload) {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          await Promise.race([
+            pendingDownload,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 2000);
+              timer.unref?.();
+            }),
+          ]);
+          if (timer) clearTimeout(timer);
         }
       }
       return indexById;

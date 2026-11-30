@@ -13,10 +13,10 @@ import {
   resolveEffectivePlaybackPreferences,
   selectInitialTracks,
   selectSubtitleOnAudioSwitch,
-} from './src/utils/playerTrackSelection.ts';
-import { findExternalSubtitles } from './electron/subtitles.ts';
-import { isAllowedSignsLanguage, isTopSignsCandidate } from './electron/assSignsExtractor.ts';
-import { resolveNotificationActionMeta } from './src/types/notifications.ts';
+} from '../src/utils/playerTrackSelection.ts';
+import { findExternalSubtitles } from '../electron/subtitles.ts';
+import { isAllowedSignsLanguage, isTopSignsCandidate } from '../electron/assSignsExtractor.ts';
+import { resolveNotificationActionMeta } from '../src/types/notifications.ts';
 
 let passed = 0;
 let failed = 0;

@@ -32,7 +32,7 @@ const {
   sanitizePathSegment,
   extractInfoHashFromMagnet,
   extractTorrentMeta,
-} = await import('./electron/torrentEngine.ts')
+} = await import('../electron/torrentEngine.ts')
 
 const HASH_A = 'a'.repeat(40)
 const HASH_B = 'b'.repeat(40)
