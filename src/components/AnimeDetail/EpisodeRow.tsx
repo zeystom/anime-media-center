@@ -64,10 +64,11 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
   const [activeThumbnail, setActiveThumbnail] = useState(thumbnailUrl || fallbackThumbnailUrl || null)
   const episodeNumber = Number(number)
   const torrentProgress = fileProgressForEpisode(torrentJob, episodeNumber) ?? downloadProgress
-  const torrentActive = !!torrentJob && ['queued', 'connecting', 'downloading', 'paused'].includes(torrentJob.status)
-  const torrentFailed = torrentJob?.status === 'error'
-  const downloadActive = torrentActive || torrentFailed || queuedForSearch || isDownloading
-  const downloaded = !!local || torrentJob?.status === 'completed' || torrentJob?.status === 'seeding'
+  const localReady = Boolean(local) && !isDownloading
+  const torrentActive = !localReady && !!torrentJob && ['queued', 'connecting', 'downloading', 'paused'].includes(torrentJob.status)
+  const torrentFailed = !localReady && torrentJob?.status === 'error'
+  const downloadActive = !localReady && (torrentActive || torrentFailed || queuedForSearch || isDownloading)
+  const downloaded = localReady || torrentJob?.status === 'completed' || torrentJob?.status === 'seeding'
   const fileReceived = !downloaded && torrentProgress != null && torrentProgress >= 99.99 && torrentJob?.status === 'downloading'
   const watchedPercent = playbackProgress && playbackProgress.duration > 0
     ? Math.min(100, Math.round(playbackProgress.currentTime / playbackProgress.duration * 100))

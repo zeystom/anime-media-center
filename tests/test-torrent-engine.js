@@ -122,9 +122,22 @@ function createFakeTorrent(infoHash, spec = {}) {
       const file = {
         name,
         path: typeof entry === 'string' ? undefined : entry.path,
-        length: 1,
+        length: typeof entry === 'object' && entry !== null && typeof entry.length === 'number' ? entry.length : 1,
+        progress: typeof entry === 'object' && entry !== null && typeof entry.progress === 'number' ? entry.progress : 0,
+        done: Boolean(typeof entry === 'object' && entry !== null && entry.done),
         selected: true,
-        select() { file.selected = true },
+        priority: undefined,
+        _startPiece: typeof entry === 'object' && entry !== null ? entry._startPiece : undefined,
+        _endPiece: typeof entry === 'object' && entry !== null ? entry._endPiece : undefined,
+        _listeners: {},
+        on(event, listener) {
+          (file._listeners[event] = file._listeners[event] || []).push(listener)
+          return file
+        },
+        emit(event, ...args) {
+          for (const listener of file._listeners[event] || []) listener(...args)
+        },
+        select(priority) { file.selected = true; file.priority = priority },
         deselect() { file.selected = false },
       }
       return file
@@ -1231,6 +1244,251 @@ await expectCase('(18) season pack with duplicate episode variants selects only 
     ].sort(),
     'only one best variant per episode is selected from batch with duplicate episode releases',
   )
+  engineShutdown()
+})
+
+await expectCase('(19) episode-order priority in batch selection: earlier episodes get higher priority after unchosen deselection', async () => {
+  engineShutdown()
+  const { fake } = setupEngine()
+  const callLog = []
+  const mkFile = (name, start, end) => {
+    const f = {
+      name,
+      path: `Batch/${name}`,
+      length: 1024,
+      _startPiece: start,
+      _endPiece: end,
+      selected: true,
+      select(priority) { callLog.push(`select:${name}:${priority}`); f.selected = true; f.priority = priority },
+      deselect() { callLog.push(`deselect:${name}`); f.selected = false },
+      on() { return f },
+    }
+    return f
+  }
+  const f3 = mkFile('Order Show - 03.mkv', 200, 299)
+  const f1 = mkFile('Order Show - 01.mkv', 0, 99)
+  const fNcop = mkFile('Order Show - NCOP.mkv', 300, 310)
+  const f2 = mkFile('Order Show - 02.mkv', 100, 199)
+  const torrentSelects = []
+
+  fake.registry.set(HASH_A, {
+    infoHash: HASH_A,
+    name: 'Order Show Batch',
+    files: [f3, f1, fNcop, f2],
+  })
+  const origAdd = fake.add.bind(fake)
+  fake.add = (id, opts) => {
+    const t = origAdd(id, opts)
+    t.select = (start, end, priority) => torrentSelects.push({ start, end, priority })
+    return t
+  }
+
+  const res = await engineAddDownload({ item: magnetItem(HASH_A), title: 'Order Show', episode: null })
+  assert.strictEqual(res.success, true)
+  await until(() => statusOf(HASH_A) === 'downloading', 'job is downloading')
+
+  assert.strictEqual(fNcop.selected, false, 'NCOP deselected')
+  assert.strictEqual(f1.priority, 3, 'EP 01 has highest priority')
+  assert.strictEqual(f2.priority, 2, 'EP 02 has middle priority')
+  assert.strictEqual(f3.priority, 1, 'EP 03 has lowest priority')
+
+  const lastDeselectNcop = callLog.lastIndexOf('deselect:Order Show - NCOP.mkv')
+  const firstSelectEp1 = callLog.indexOf('select:Order Show - 01.mkv:3')
+  assert.ok(lastDeselectNcop !== -1 && firstSelectEp1 !== -1 && lastDeselectNcop < firstSelectEp1, 'unchosen file deselected before chosen files selected')
+  assert.deepStrictEqual(torrentSelects, [
+    { start: 0, end: 99, priority: 3 },
+    { start: 100, end: 199, priority: 2 },
+    { start: 200, end: 299, priority: 1 },
+  ], 'torrent.select receives descending piece priorities in episode order')
+  engineShutdown()
+})
+
+await expectCase('(20) progressive per-episode exposure: finished episodes appear immediately mid-batch without duplicating on completion', async () => {
+  engineShutdown()
+  const HASH_PROG = 'e1'.repeat(20)
+  const exposedEvents = []
+  const { persistDir, fake, counters } = setupEngine(
+    { seedMinutesAfterComplete: 0 },
+    { onFilesExposed: (job, files) => exposedEvents.push({ hash: job.infoHash, files, status: job.status, exposedFilesCount: job.exposedFilesCount }) }
+  )
+  const targetDir = path.join(persistDir, 'lib-prog', 'Prog Show')
+  fs.mkdirSync(targetDir, { recursive: true })
+  fake.registry.set(HASH_PROG, {
+    infoHash: HASH_PROG,
+    name: 'Prog Show Batch',
+    length: 4096,
+    files: [
+      { name: 'Prog Show - 01.mkv', path: 'Prog Show/Prog Show - 01.mkv', length: 2048 },
+      { name: 'Prog Show - 02.mkv', path: 'Prog Show/Prog Show - 02.mkv', length: 2048 },
+    ],
+  })
+
+  const res = await engineAddDownload({
+    item: magnetItem(HASH_PROG, { title: 'Prog Show [1080p]' }),
+    title: 'Prog Show',
+    episode: null,
+    targetFolder: targetDir,
+  })
+  assert.strictEqual(res.success, true)
+  await until(() => statusOf(HASH_PROG) === 'downloading', 'wait for downloading')
+
+  const stageDir = fake.added.at(-1).opts.path
+  const stageSubDir = path.join(stageDir, 'Prog Show')
+  fs.mkdirSync(stageSubDir, { recursive: true })
+  fs.writeFileSync(path.join(stageSubDir, 'Prog Show - 01.mkv'), 'ep1-bytes')
+
+  const torrent = latestTorrentOf(fake, HASH_PROG)
+  const [ep1File, ep2File] = torrent.files
+  ep1File.done = true
+  ep1File.progress = 1
+  ep1File.emit('done')
+
+  assert.strictEqual(fs.existsSync(path.join(targetDir, 'Prog Show - 01.mkv')), true, 'EP 01 immediately exposed while EP 02 still downloading')
+  assert.strictEqual(fs.existsSync(path.join(targetDir, 'Prog Show - 02.mkv')), false, 'EP 02 not yet exposed')
+  assert.strictEqual(statusOf(HASH_PROG), 'downloading', 'job stays downloading while EP 02 remains')
+  assert.strictEqual(engineGetState().jobs.find((j) => j.infoHash === HASH_PROG)?.exposedFilesCount, 1)
+  assert.strictEqual(exposedEvents.length, 1)
+  assert.deepStrictEqual(exposedEvents[0].files, ['Prog Show - 01.mkv'])
+  assert.strictEqual(counters.completedJobs.length, 0, 'onJobCompleted has not fired yet')
+
+  // Finishing EP 02 completes the batch without duplicating EP 01
+  fs.writeFileSync(path.join(stageSubDir, 'Prog Show - 02.mkv'), 'ep2-bytes')
+  ep2File.done = true
+  ep2File.progress = 1
+  ep2File.emit('done')
+
+  await until(() => counters.completedJobs.some((j) => j.infoHash === HASH_PROG), 'batch completed')
+  assert.strictEqual(counters.completedJobs.length, 1, 'onJobCompleted fired once')
+  assert.strictEqual(exposedEvents.length, 1, 'final episode went through onJobCompleted, not duplicate onFilesExposed')
+  const nonHidden = fs.readdirSync(targetDir).filter((n) => !n.startsWith('.')).sort()
+  assert.deepStrictEqual(nonHidden, ['Prog Show - 01.mkv', 'Prog Show - 02.mkv'], 'no duplicate (2).mkv files created')
+  await until(() => !fs.existsSync(path.join(targetDir, '.anime-center-staging')), 'staging cleaned up')
+  engineShutdown()
+})
+
+await expectCase('(21) transient missing file during progressive exposure does not fail the job', async () => {
+  engineShutdown()
+  const HASH_MISS = 'e2'.repeat(20)
+  const exposedEvents = []
+  const { persistDir, fake, counters } = setupEngine(
+    { seedMinutesAfterComplete: 0 },
+    { onFilesExposed: (_job, files) => exposedEvents.push(...files) }
+  )
+  const targetDir = path.join(persistDir, 'lib-miss', 'Miss Show')
+  fs.mkdirSync(targetDir, { recursive: true })
+  fake.registry.set(HASH_MISS, {
+    infoHash: HASH_MISS,
+    name: 'Miss Show',
+    files: [
+      { name: 'Miss Show - 01.mkv', path: 'Miss Show - 01.mkv', length: 1024 },
+      { name: 'Miss Show - 02.mkv', path: 'Miss Show - 02.mkv', length: 1024 },
+    ],
+  })
+
+  assert.strictEqual((await engineAddDownload({ item: magnetItem(HASH_MISS), title: 'Miss Show', targetFolder: targetDir })).success, true)
+  await until(() => statusOf(HASH_MISS) === 'downloading', 'wait for downloading')
+
+  const stageDir = fake.added.at(-1).opts.path
+  const torrent = latestTorrentOf(fake, HASH_MISS)
+  const [ep1File, ep2File] = torrent.files
+
+  // Emit done BEFORE the file is flushed to disk — must not error
+  ep1File.done = true
+  ep1File.progress = 1
+  ep1File.emit('done')
+  assert.strictEqual(statusOf(HASH_MISS), 'downloading', 'job did not fail on missing staging file mid-batch')
+  assert.strictEqual(exposedEvents.length, 0)
+
+  // Once both files exist on disk and EP 02 finishes, strict expose on completion saves both
+  fs.mkdirSync(stageDir, { recursive: true })
+  fs.writeFileSync(path.join(stageDir, 'Miss Show - 01.mkv'), 'ep1')
+  fs.writeFileSync(path.join(stageDir, 'Miss Show - 02.mkv'), 'ep2')
+  ep2File.done = true
+  ep2File.progress = 1
+  ep2File.emit('done')
+
+  await until(() => counters.completedJobs.some((j) => j.infoHash === HASH_MISS), 'wait for completion')
+  assert.strictEqual(fs.existsSync(path.join(targetDir, 'Miss Show - 01.mkv')), true)
+  assert.strictEqual(fs.existsSync(path.join(targetDir, 'Miss Show - 02.mkv')), true)
+  engineShutdown()
+})
+
+await expectCase('(22) cancel mid-batch preserves already-exposed episodes and removes staging', async () => {
+  engineShutdown()
+  const HASH_CANC = 'e3'.repeat(20)
+  const { persistDir, fake } = setupEngine({ seedMinutesAfterComplete: 0 })
+  const targetDir = path.join(persistDir, 'lib-canc', 'Cancel Mid Show')
+  fs.mkdirSync(targetDir, { recursive: true })
+  fake.registry.set(HASH_CANC, {
+    infoHash: HASH_CANC,
+    name: 'Cancel Mid Show',
+    files: [
+      { name: 'Cancel Mid Show - 01.mkv', path: 'Cancel Mid Show - 01.mkv', length: 1024 },
+      { name: 'Cancel Mid Show - 02.mkv', path: 'Cancel Mid Show - 02.mkv', length: 1024 },
+    ],
+  })
+
+  assert.strictEqual((await engineAddDownload({ item: magnetItem(HASH_CANC), title: 'Cancel Mid Show', targetFolder: targetDir })).success, true)
+  await until(() => statusOf(HASH_CANC) === 'downloading', 'wait for downloading')
+
+  const stageDir = fake.added.at(-1).opts.path
+  fs.mkdirSync(stageDir, { recursive: true })
+  fs.writeFileSync(path.join(stageDir, 'Cancel Mid Show - 01.mkv'), 'ep1-ready')
+  const torrent = latestTorrentOf(fake, HASH_CANC)
+  torrent.files[0].done = true
+  torrent.files[0].progress = 1
+  torrent.files[0].emit('done')
+
+  assert.strictEqual(fs.existsSync(path.join(targetDir, 'Cancel Mid Show - 01.mkv')), true)
+  const cancelRes = await engineCancel(HASH_CANC, true)
+  assert.strictEqual(cancelRes.success, true)
+  assert.strictEqual(fs.existsSync(path.join(targetDir, '.anime-center-staging')), false, 'staging removed')
+  assert.strictEqual(fs.existsSync(path.join(targetDir, 'Cancel Mid Show - 01.mkv')), true, 'already-exposed EP 01 stays intact')
+  assert.strictEqual(fs.readFileSync(path.join(targetDir, 'Cancel Mid Show - 01.mkv'), 'utf-8'), 'ep1-ready')
+  engineShutdown()
+})
+
+await expectCase('(23) deleting an already-exposed episode mid-batch does not re-expose it on completion', async () => {
+  engineShutdown()
+  const HASH_DEL = 'e4'.repeat(20)
+  const { persistDir, fake, counters } = setupEngine({ seedMinutesAfterComplete: 0 })
+  const targetDir = path.join(persistDir, 'lib-del', 'Delete Mid Show')
+  fs.mkdirSync(targetDir, { recursive: true })
+  fake.registry.set(HASH_DEL, {
+    infoHash: HASH_DEL,
+    name: 'Delete Mid Show',
+    files: [
+      { name: 'Delete Mid Show - 01.mkv', path: 'Delete Mid Show - 01.mkv', length: 1024 },
+      { name: 'Delete Mid Show - 02.mkv', path: 'Delete Mid Show - 02.mkv', length: 1024 },
+    ],
+  })
+
+  assert.strictEqual((await engineAddDownload({ item: magnetItem(HASH_DEL), title: 'Delete Mid Show', targetFolder: targetDir })).success, true)
+  await until(() => statusOf(HASH_DEL) === 'downloading', 'wait for downloading')
+
+  const stageDir = fake.added.at(-1).opts.path
+  fs.mkdirSync(stageDir, { recursive: true })
+  fs.writeFileSync(path.join(stageDir, 'Delete Mid Show - 01.mkv'), 'ep1-bytes')
+  const torrent = latestTorrentOf(fake, HASH_DEL)
+  const [ep1File, ep2File] = torrent.files
+  ep1File.done = true
+  ep1File.progress = 1
+  ep1File.emit('done')
+
+  const exposedEp1Path = path.join(targetDir, 'Delete Mid Show - 01.mkv')
+  assert.strictEqual(fs.existsSync(exposedEp1Path), true)
+  // User watches and deletes EP 01 while EP 02 is still downloading
+  fs.unlinkSync(exposedEp1Path)
+  assert.strictEqual(fs.existsSync(exposedEp1Path), false)
+
+  fs.writeFileSync(path.join(stageDir, 'Delete Mid Show - 02.mkv'), 'ep2-bytes')
+  ep2File.done = true
+  ep2File.progress = 1
+  ep2File.emit('done')
+
+  await until(() => counters.completedJobs.some((j) => j.infoHash === HASH_DEL), 'wait for completion')
+  assert.strictEqual(fs.existsSync(exposedEp1Path), false, 'deleted EP 01 was NOT re-exposed on completion')
+  assert.strictEqual(fs.existsSync(path.join(targetDir, 'Delete Mid Show - 02.mkv')), true, 'EP 02 was exposed cleanly')
   engineShutdown()
 })
 

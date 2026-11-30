@@ -326,6 +326,8 @@ export interface TorrentJob {
   error?: string;
   addedAt: number;
   completedAt?: number | null;
+  /** Number of selected files already exposed to the anime folder while the batch is still downloading. */
+  exposedFilesCount?: number;
   filesProgress?: Array<{ name: string; progress: number; length: number }>;
 }
 

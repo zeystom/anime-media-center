@@ -72,7 +72,7 @@ export interface TorrentFileLike {
   /** WebTorrent's current file-to-piece range, used for live swarm diagnostics. */
   _startPiece?: number
   _endPiece?: number
-  select?: () => void
+  select?: (priority?: number) => void
   deselect?: () => void
   on?: (event: string, listener: (...args: unknown[]) => void) => unknown
 }
@@ -141,6 +141,10 @@ interface InternalJob {
   ulLimitedByCap?: boolean
   /** Guard against re-exposing/duplicating files when resuming or re-firing done. */
   filesExposed?: boolean
+  /** Stable lowercase file keys already exposed (or skipped because episode exists) mid-batch. */
+  exposedFileKeys: Set<string>
+  /** Prevents attaching duplicate 'done' listeners when selection is upgraded mid-download. */
+  attachedDoneFiles?: WeakSet<TorrentFileLike>
   /** Chronological event log recorded for diagnostic export */
   eventLogs?: Array<{ time: string; msg: string; level?: 'info' | 'warn' | 'error' }>
 }
@@ -150,6 +154,7 @@ const DOWNLOADS_FILE = 'downloads.json'
 let deps: {
   getSettings: () => AppSettings
   onState: (state: any) => void
+  onFilesExposed?: (job: TorrentJob, newlyExposedFiles: string[]) => void
   onJobCompleted?: (job: TorrentJob) => void
   persistDir: string
   appVersion?: string
@@ -535,6 +540,7 @@ function writePersistFileNow(): void {
 export async function initTorrentEngine(incoming: {
   getSettings: () => AppSettings
   onState: (state: any) => void
+  onFilesExposed?: (job: TorrentJob, newlyExposedFiles: string[]) => void
   onJobCompleted?: (job: TorrentJob) => void
   persistDir: string
   appVersion?: string
@@ -849,6 +855,7 @@ function toTorrentJob(job: InternalJob): TorrentJob {
     error: job.error,
     addedAt: job.addedAt,
     completedAt: job.completedAt ?? null,
+    exposedFilesCount: job.exposedFileKeys.size,
     filesProgress: job.filesProgress || [],
   }
 }
@@ -987,7 +994,11 @@ function reconcileSelectedDone(job: InternalJob): void {
     if (f.done) done += 1
   }
   job.selectedDone = done
-  checkSelectedComplete(job, job.torrent)
+  if (done >= job.selectedFiles.length) {
+    checkSelectedComplete(job, job.torrent)
+  } else if (done > 0) {
+    exposeReadyFiles(job)
+  }
 }
 
 function handleTorrentReady(torrent: TorrentLike): void {
@@ -1098,20 +1109,20 @@ function attachSelectedCompletion(job: InternalJob, torrent: TorrentLike, select
   job.selectedTotalBytes = selected.reduce((sum, f) => sum + (f.length || 0), 0)
   job.lastProgressBytes = selected.reduce((sum, file) => sum + (file.progress || 0) * (file.length || 0), 0)
   job.lastProgressAt = Date.now()
+  if (!job.attachedDoneFiles) job.attachedDoneFiles = new WeakSet()
   for (const file of selected) {
-    const start = (file as any)._startPiece
-    const end = (file as any)._endPiece
-    if (typeof start === 'number' && typeof end === 'number') {
-      try { torrent.select?.(start, end) } catch {}
-    }
     if (file.done) {
       job.selectedDone += 1
-    } else {
+    } else if (!job.attachedDoneFiles.has(file)) {
+      job.attachedDoneFiles.add(file)
       file.on?.('done', () => {
         if (jobs.get(job.infoHash) !== job || job.torrent !== torrent) return
         reconcileSelectedDone(job)
       })
     }
+  }
+  if (job.selectedDone > 0 && job.selectedDone < selected.length) {
+    exposeReadyFiles(job)
   }
   checkSelectedComplete(job, torrent)
 }
@@ -1176,6 +1187,7 @@ function resumePersistedJobs(): number {
       selectedDone: 0,
       selectedProgress: null,
       selectedTotalBytes: 0,
+      exposedFileKeys: new Set(),
       reportedSeeders: typeof entry.reportedSeeders === 'number' ? entry.reportedSeeders : null,
       providerName: typeof entry.providerName === 'string' ? entry.providerName : undefined,
     }
@@ -1610,6 +1622,20 @@ function pickBestEpisodeFileVariants(
   })
 }
 
+function sortChosenFilesForPlayback(files: TorrentFileLike[]): TorrentFileLike[] {
+  const earliestEpisode = (file: TorrentFileLike): number => {
+    const nums = getFileEpisodeNumbers(file.path || file.name)
+    return nums.length > 0 ? Math.min(...nums) : Number.MAX_SAFE_INTEGER
+  }
+  return [...files].sort((a, b) => {
+    const epDiff = earliestEpisode(a) - earliestEpisode(b)
+    if (epDiff !== 0) return epDiff
+    const pathA = a.path || a.name
+    const pathB = b.path || b.name
+    return pathA.localeCompare(pathB, undefined, { numeric: true, sensitivity: 'base' })
+  })
+}
+
 function selectFilesForJob(job: InternalJob, torrent: TorrentLike): TorrentFileLike[] {
   if (!torrent.files || torrent.files.length === 0) return []
   // WebTorrent selects everything by default. Deselect before any validation
@@ -1824,22 +1850,26 @@ function selectFilesForJob(job: InternalJob, torrent: TorrentLike): TorrentFileL
     }
   }
 
-  // 2. ONLY AFTER all unchosen files are deselected, select the chosen files.
-  // This guarantees that any boundary pieces shared between a chosen file and an unchosen file
-  // (such as the boundary piece shared by Episode 1 and Episode 2 in batch torrents)
-  // are never pruned or cancelled by a subsequent unchosen file's deselect().
-  for (const file of chosen) {
-    file.select?.()
+  // 2. Sort chosen files in playback episode order and select them with
+  // descending priority (EP 01 highest, EP 02 next, ...) so early episodes
+  // complete first and can be exposed immediately while later ones download.
+  // Done ONLY AFTER all unchosen files are deselected so boundary pieces shared
+  // with unchosen files are never pruned by a subsequent deselect().
+  const orderedChosen = sortChosenFilesForPlayback(chosen)
+  for (let i = 0; i < orderedChosen.length; i += 1) {
+    const file = orderedChosen[i]
+    const priority = Math.max(1, orderedChosen.length - i)
+    file.select?.(priority)
     const start = (file as any)._startPiece
     const end = (file as any)._endPiece
     if (typeof start === 'number' && typeof end === 'number') {
       try {
-        torrent.select?.(start, end)
+        torrent.select?.(start, end, priority)
       } catch {}
     }
   }
-  addJobLog(job, `Selected ${chosen.length} of ${torrent.files.length} file(s) for download: ${chosen.map((f) => f.name).slice(0, 5).join(', ')}${chosen.length > 5 ? '...' : ''}`)
-  return chosen
+  addJobLog(job, `Selected ${orderedChosen.length} of ${torrent.files.length} file(s) for download: ${orderedChosen.map((f) => f.name).slice(0, 5).join(', ')}${orderedChosen.length > 5 ? '...' : ''}`)
+  return orderedChosen
 }
 
 function failJob(job: InternalJob, message: string): void {
@@ -2067,7 +2097,10 @@ export async function engineAddDownload(params: { item: ReleaseSearchResult; tit
       existingJob.fileSelectionDone = true
       if ((existingJob.status as TorrentJobStatus) === 'error') {
         for (const file of existingJob.torrent.files) file.deselect?.()
-        for (const file of previousSelection.selectedFiles || []) file.select?.()
+        const prevFiles = previousSelection.selectedFiles || []
+        for (let i = 0; i < prevFiles.length; i += 1) {
+          prevFiles[i].select?.(Math.max(1, prevFiles.length - i))
+        }
         Object.assign(existingJob, previousSelection)
         emitState()
         writePersistFileNow()
@@ -2120,6 +2153,7 @@ export async function engineAddDownload(params: { item: ReleaseSearchResult; tit
     selectedDone: 0,
     selectedProgress: null,
     selectedTotalBytes: 0,
+    exposedFileKeys: new Set(),
     reportedSeeders: typeof params.item.seeders === 'number' ? params.item.seeders : null,
     providerName: params.item.providerName,
   }
@@ -2131,6 +2165,97 @@ export async function engineAddDownload(params: { item: ReleaseSearchResult; tit
   return { success: true, infoHash }
 }
 
+function exposeSingleFile(
+  job: InternalJob,
+  file: TorrentFileLike,
+  opts: {
+    strict: boolean
+    existing: Array<{ name: string; episodeNumbers: number[] }>
+    existingEpisodes: Set<number>
+  }
+): string | null {
+  const key = (file.path || file.name).toLowerCase()
+  if (job.exposedFileKeys.has(key)) return null
+
+  // WebTorrent's `path` is relative to the torrent root and retains nested release folders.
+  const relative = typeof file.path === 'string' && file.path ? file.path : file.name
+  const source = path.resolve(job.downloadDir, relative)
+  const stageRoot = path.resolve(job.downloadDir) + path.sep
+  if (!source.startsWith(stageRoot) || !fs.existsSync(source)) {
+    if (!opts.strict) return null
+    // Test doubles and incomplete metadata can lack file paths; real WebTorrent files always have one.
+    if (typeof file.path !== 'string') return null
+    throw new Error(`File not found: ${file.name}`)
+  }
+
+  const numbers = getFileEpisodeNumbers(file.path || file.name)
+  if (numbers.length > 0 && numbers.every((number) => opts.existingEpisodes.has(number))) {
+    job.exposedFileKeys.add(key)
+    return null
+  }
+
+  const baseName = path.basename(file.name)
+  let destination = path.join(job.animeFolder, baseName)
+  if (fs.existsSync(destination)) {
+    // Don't overwrite a different file with an identical release filename.
+    const stem = path.parse(baseName).name
+    const ext = path.extname(baseName)
+    let index = 2
+    do { destination = path.join(job.animeFolder, `${stem} (${index++})${ext}`) } while (fs.existsSync(destination))
+  }
+
+  const linkOrCopy = () => {
+    try {
+      fs.linkSync(source, destination)
+    } catch {
+      fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL)
+    }
+  }
+
+  if (opts.strict) {
+    linkOrCopy()
+  } else {
+    try {
+      linkOrCopy()
+    } catch (err) {
+      warn(`transient failure exposing ${file.name} mid-batch:`, errMsg(err))
+      return null
+    }
+  }
+
+  job.exposedFileKeys.add(key)
+  for (const number of numbers) opts.existingEpisodes.add(number)
+  opts.existing.push({ name: baseName.toLowerCase(), episodeNumbers: numbers })
+  return path.basename(destination)
+}
+
+function exposeReadyFiles(job: InternalJob): string[] {
+  if (!job.selectedFiles || job.selectedFiles.length === 0) return []
+  if (job.status === 'completed' || job.status === 'seeding' || job.status === 'error') return []
+  const ready = job.selectedFiles.filter(
+    (f) => f.done && !job.exposedFileKeys.has((f.path || f.name).toLowerCase())
+  )
+  if (ready.length === 0) return []
+
+  fs.mkdirSync(job.animeFolder, { recursive: true })
+  const existing = collectAnimeFiles(job.animeFolder)
+  const existingEpisodes = new Set(existing.flatMap((file) => file.episodeNumbers))
+  const newlyExposed: string[] = []
+  for (const file of ready) {
+    const exposedName = exposeSingleFile(job, file, { strict: false, existing, existingEpisodes })
+    if (exposedName) newlyExposed.push(exposedName)
+  }
+  if (newlyExposed.length > 0) {
+    addJobLog(
+      job,
+      `Exposed ${newlyExposed.length} completed file(s) while download continues: ${newlyExposed.slice(0, 5).join(', ')}${newlyExposed.length > 5 ? '...' : ''}`
+    )
+    try { deps?.onFilesExposed?.(toTorrentJob(job), newlyExposed) } catch {}
+    emitState()
+  }
+  return newlyExposed
+}
+
 function exposeSelectedFiles(job: InternalJob): void {
   if (job.filesExposed) return
   const selected = job.selectedFiles || []
@@ -2139,35 +2264,7 @@ function exposeSelectedFiles(job: InternalJob): void {
   const existing = collectAnimeFiles(job.animeFolder)
   const existingEpisodes = new Set(existing.flatMap((file) => file.episodeNumbers))
   for (const file of selected) {
-    // WebTorrent's `path` is relative to the torrent root and retains nested release folders.
-    const relative = typeof file.path === 'string' && file.path ? file.path : file.name
-    const source = path.resolve(job.downloadDir, relative)
-    const stageRoot = path.resolve(job.downloadDir) + path.sep
-    if (!source.startsWith(stageRoot) || !fs.existsSync(source)) {
-      // Test doubles and incomplete metadata can lack file paths; real WebTorrent files always have one.
-      if (typeof file.path !== 'string') continue
-      throw new Error(`File not found: ${file.name}`)
-    }
-    let numbers: number[] = []
-    numbers = getFileEpisodeNumbers(file.path || file.name)
-    if (numbers.length > 0 && numbers.every((number) => existingEpisodes.has(number))) continue
-
-    const baseName = path.basename(file.name)
-    let destination = path.join(job.animeFolder, baseName)
-    if (fs.existsSync(destination)) {
-      // Don't overwrite a different file with an identical release filename.
-      const stem = path.parse(baseName).name
-      const ext = path.extname(baseName)
-      let index = 2
-      do { destination = path.join(job.animeFolder, `${stem} (${index++})${ext}`) } while (fs.existsSync(destination))
-    }
-    try {
-      fs.linkSync(source, destination)
-    } catch {
-      fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL)
-    }
-    for (const number of numbers) existingEpisodes.add(number)
-    existing.push({ name: baseName.toLowerCase(), episodeNumbers: numbers })
+    exposeSingleFile(job, file, { strict: true, existing, existingEpisodes })
   }
   job.filesExposed = true
 }

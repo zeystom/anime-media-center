@@ -1474,20 +1474,27 @@ export const App: React.FC = () => {
 
   handleRefreshLibraryRef.current = handleRefreshLibrary;
 
-  // Once the torrent engine has moved completed files out of staging, refresh
-  // the library automatically so the title appears without an extra click.
-  const refreshedTorrentJobsRef = useRef<Set<string> | null>(null);
+  // Once the torrent engine exposes a finished episode (either mid-batch or on
+  // full completion), refresh the library automatically so newly playable
+  // episodes appear without an extra click.
+  const refreshedTorrentJobsRef = useRef<Map<string, { finished: boolean; exposed: number }> | null>(null);
   useEffect(() => {
     if (!p2pState) return;
-    const completed = new Set(
-      p2pState.jobs
-        .filter((job) => job.status === 'completed' || job.status === 'seeding')
-        .map((job) => job.infoHash)
-    );
+    const nextMap = new Map<string, { finished: boolean; exposed: number }>();
+    for (const job of p2pState.jobs) {
+      nextMap.set(job.infoHash, {
+        finished: job.status === 'completed' || job.status === 'seeding',
+        exposed: job.exposedFilesCount ?? 0,
+      });
+    }
     const previous = refreshedTorrentJobsRef.current;
-    refreshedTorrentJobsRef.current = completed;
+    refreshedTorrentJobsRef.current = nextMap;
     if (previous === null) return; // Initial queue snapshot is not a new completion.
-    if ([...completed].some((infoHash) => !previous.has(infoHash))) {
+    const shouldRefresh = [...nextMap.entries()].some(([infoHash, entry]) => {
+      const prev = previous.get(infoHash);
+      return (entry.finished && !prev?.finished) || entry.exposed > (prev?.exposed ?? 0);
+    });
+    if (shouldRefresh) {
       void handleRefreshLibrary();
     }
   }, [p2pState, handleRefreshLibrary]);

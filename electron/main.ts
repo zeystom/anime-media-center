@@ -191,6 +191,24 @@ interface FolderScanCacheEntry {
 const folderScanCache = new Map<string, FolderScanCacheEntry>();
 const FOLDER_SCAN_TTL_MS = 60_000;
 
+function invalidateFolderScanCache(folderPath?: string | null): void {
+  storage.clearLibraryCache();
+  if (!folderPath) return;
+  const norm = path.resolve(folderPath).toLowerCase();
+  for (const key of Array.from(folderScanCache.keys())) {
+    const sepIdx = key.indexOf('::');
+    const cachedFolder = sepIdx >= 0 ? key.slice(sepIdx + 2) : key;
+    if (path.resolve(cachedFolder).toLowerCase() === norm) {
+      folderScanCache.delete(key);
+    }
+  }
+  for (const key of Array.from(folderSubtitleCache.keys())) {
+    if (path.resolve(key).toLowerCase() === norm) {
+      folderSubtitleCache.delete(key);
+    }
+  }
+}
+
 async function scanFolderForEpisodes(folderPath: string, port: number, targetRoot?: string): Promise<Episode[]> {
   if (!fs.existsSync(folderPath)) return [];
 
@@ -799,8 +817,13 @@ function setupIpcHandlers() {
         mainWindow.webContents.send('p2p-state-changed', state);
       }
     },
+    onFilesExposed: (job, newlyExposedFiles) => {
+      if (newlyExposedFiles.length > 0) {
+        invalidateFolderScanCache(job.targetFolder);
+      }
+    },
     onJobCompleted: (job) => {
-      storage.clearLibraryCache();
+      invalidateFolderScanCache(job.targetFolder);
       desktopNotifier.notifyTorrentComplete(job);
     },
     persistDir: path.join(resolveUserDataPath(), 'torrents'),

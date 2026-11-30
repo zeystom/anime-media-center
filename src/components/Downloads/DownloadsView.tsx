@@ -159,7 +159,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   useEffect(() => {
     if (!p2pState) return
     const sig = p2pState.jobs
-      .map((job) => `${job.infoHash}:${job.status}`)
+      .map((job) => `${job.infoHash}:${job.status}:${job.exposedFilesCount ?? 0}`)
       .sort()
       .join('|')
     if (jobsSigRef.current === null) {
