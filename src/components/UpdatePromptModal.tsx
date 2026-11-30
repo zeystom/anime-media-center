@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Sparkles, Download, RefreshCw, X, ArrowUpCircle } from 'lucide-react';
-import { UpdateInfoPayload, UpdateProgressPayload, UpdaterState } from '../types';
+import { UpdateInfoPayload, UpdateProgressPayload, UpdateReleaseEntry, UpdaterState } from '../types';
 import { showGlobalToast } from './Toast';
 import { formatFileSize } from '../utils/format';
 import { formatReleaseNotesHtml } from '../utils/releaseNotes';
@@ -30,6 +30,8 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
   const [displayPercent, setDisplayPercent] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
   const [asyncReleaseNotes, setAsyncReleaseNotes] = useState<string | null>(updateInfo.releaseNotes || null);
+  const [asyncHistory, setAsyncHistory] = useState<UpdateReleaseEntry[]>(updateInfo.releaseHistory ?? []);
+  const [asyncOmittedCount, setAsyncOmittedCount] = useState<number>(updateInfo.omittedReleasesCount ?? 0);
   const lastPhaseRef = useRef<string | null>(null);
   const lastTransferredRef = useRef<number>(0);
 
@@ -62,24 +64,77 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
   }, [updateInfo.version, appVersion]);
 
   useEffect(() => {
-    if (updateInfo.releaseNotes) {
-      setAsyncReleaseNotes(updateInfo.releaseNotes);
+    let cancelled = false;
+    if (updateInfo.releaseHistory && updateInfo.releaseHistory.length > 0) {
+      setAsyncHistory(updateInfo.releaseHistory);
+      setAsyncOmittedCount(updateInfo.omittedReleasesCount ?? 0);
+      setAsyncReleaseNotes(updateInfo.releaseNotes || null);
       return;
     }
-    if (updateInfo.version && window.electronAPI?.getReleaseNotes) {
+
+    setAsyncHistory([]);
+    setAsyncOmittedCount(0);
+    setAsyncReleaseNotes(updateInfo.releaseNotes || null);
+
+    if (updateInfo.version && window.electronAPI?.getReleaseHistory) {
+      window.electronAPI
+        .getReleaseHistory(updateInfo.version, appVersion)
+        .then((res) => {
+          if (cancelled || !res) return;
+          if (Array.isArray(res.releaseHistory) && res.releaseHistory.length > 0) {
+            setAsyncHistory(res.releaseHistory);
+            setAsyncOmittedCount(res.omittedReleasesCount ?? 0);
+          }
+          if (res.releaseNotes) {
+            setAsyncReleaseNotes(res.releaseNotes);
+          }
+        })
+        .catch(() => {});
+    } else if (!updateInfo.releaseNotes && updateInfo.version && window.electronAPI?.getReleaseNotes) {
       window.electronAPI
         .getReleaseNotes(updateInfo.version)
         .then((notes) => {
-          if (notes) setAsyncReleaseNotes(notes);
+          if (!cancelled && notes) setAsyncReleaseNotes(notes);
         })
         .catch(() => {});
     }
-  }, [updateInfo.version, updateInfo.releaseNotes]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [updateInfo.version, updateInfo.releaseNotes, updateInfo.releaseHistory, updateInfo.omittedReleasesCount, appVersion]);
+
+  const effectiveHistory = asyncHistory.length > 0 ? asyncHistory : (updateInfo.releaseHistory ?? []);
+  const effectiveOmittedCount = asyncHistory.length > 0
+    ? asyncOmittedCount
+    : (updateInfo.omittedReleasesCount ?? 0);
+
+  const formattedSections = useMemo(() => {
+    return effectiveHistory
+      .map((entry) => ({
+        version: entry.version,
+        releaseDate: entry.releaseDate ?? null,
+        html: formatReleaseNotesHtml(entry.body),
+      }))
+      .filter((section) => Boolean(section.html));
+  }, [effectiveHistory]);
 
   const formattedReleaseNotes = useMemo(() => {
+    if (formattedSections.length === 1) return formattedSections[0].html;
     const raw = asyncReleaseNotes || updateInfo.releaseNotes;
     return raw ? formatReleaseNotesHtml(raw) : '';
-  }, [asyncReleaseNotes, updateInfo.releaseNotes]);
+  }, [formattedSections, asyncReleaseNotes, updateInfo.releaseNotes]);
+
+  const formatReleaseDateLabel = (raw?: string | null): string | null => {
+    if (!raw) return null;
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) return null;
+    try {
+      return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    } catch {
+      return null;
+    }
+  };
 
   const handleReleaseNotesClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const anchor = (e.target as HTMLElement).closest('a');
@@ -294,11 +349,58 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
 
               <div className="space-y-1.5">
                 <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
-                  What's New in v{updateInfo.version}:
+                  {formattedSections.length > 1
+                    ? isActualUpdate
+                      ? `What's New since v${appVersion} (${formattedSections.length + effectiveOmittedCount} releases):`
+                      : `What's New in v${updateInfo.version} & earlier releases:`
+                    : `What's New in v${updateInfo.version}:`}
                 </span>
-                {formattedReleaseNotes ? (
+                {formattedSections.length > 1 ? (
+                  <div className="p-3.5 rounded-xl bg-zinc-900/60 border border-white/5 max-h-72 overflow-y-auto space-y-4">
+                    {formattedSections.map((section, idx) => {
+                      const dateLabel = formatReleaseDateLabel(section.releaseDate);
+                      return (
+                        <section key={section.version} className={idx > 0 ? 'pt-3 border-t border-white/[0.06]' : ''}>
+                          <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold tracking-tight ${
+                                  idx === 0
+                                    ? 'bg-purple-500/20 border border-purple-500/35 text-purple-200'
+                                    : 'bg-white/[0.06] border border-white/[0.08] text-zinc-300'
+                                }`}
+                              >
+                                v{section.version}
+                              </span>
+                              {idx === 0 && isActualUpdate && (
+                                <span className="text-[10px] font-semibold uppercase tracking-wider text-purple-300/90">
+                                  Latest
+                                </span>
+                              )}
+                            </div>
+                            {dateLabel && (
+                              <span className="text-[10px] font-medium text-zinc-500">
+                                {dateLabel}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className="release-notes-content text-xs text-zinc-300 font-sans"
+                            dangerouslySetInnerHTML={{ __html: section.html }}
+                            onClick={handleReleaseNotesClick}
+                          />
+                        </section>
+                      );
+                    })}
+                    {effectiveOmittedCount > 0 && (
+                      <p className="pt-2 border-t border-white/[0.06] text-[11px] text-zinc-500">
+                        + {effectiveOmittedCount} earlier release{effectiveOmittedCount === 1 ? '' : 's'} included in this update
+                      </p>
+                    )}
+                  </div>
+                ) : formattedReleaseNotes ? (
                   <div
-                    className="release-notes-content p-3.5 rounded-xl bg-zinc-900/60 border border-white/5 max-h-56 overflow-y-auto text-xs text-zinc-300 font-sans"
+                    className="release-notes-content p-3.5 rounded-xl bg-zinc-900/60 border border-white/5 max-h-72 overflow-y-auto text-xs text-zinc-300 font-sans"
                     dangerouslySetInnerHTML={{ __html: formattedReleaseNotes }}
                     onClick={handleReleaseNotesClick}
                   />

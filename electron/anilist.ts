@@ -53,7 +53,8 @@ export interface AniListMedia {
   seasonYear: number | null;
   startDate: AniListDate | null;
   nextAiringEpisode: AniListNextAiringEpisode | null;
-  studios: { nodes: { name: string }[] } | null;
+  studios: { nodes: { id?: number; name: string; isAnimationStudio?: boolean | null }[] } | null;
+  allStudios?: { nodes: { id?: number; name: string; isAnimationStudio?: boolean | null }[] } | null;
   characters?: {
     edges?: Array<{
       role?: string | null;
@@ -92,6 +93,12 @@ export interface AniListRecommendation {
 }
 
 export type AniListSeason = 'WINTER' | 'SPRING' | 'SUMMER' | 'FALL';
+
+export interface AniListStudioSummary {
+  id: number;
+  name: string;
+  isAnimationStudio: boolean;
+}
 
 interface GraphQLResponse<T> {
   data?: T | null;
@@ -161,7 +168,9 @@ const MEDIA_FIELDS_FRAGMENT = `
     }
     studios(isMain: true) {
       nodes {
+        id
         name
+        isAnimationStudio
       }
     }
   }
@@ -275,6 +284,13 @@ const DETAILS_QUERY = `
   query ($id: Int) {
     Media(id: $id, type: ANIME) {
       ...MediaFields
+      allStudios: studios {
+        nodes {
+          id
+          name
+          isAnimationStudio
+        }
+      }
       characters(sort: [ROLE, RELEVANCE, ID], perPage: 12) {
         edges {
           role
@@ -286,6 +302,18 @@ const DETAILS_QUERY = `
     }
   }
   ${MEDIA_FIELDS_FRAGMENT}
+`;
+
+const SEARCH_STUDIOS_QUERY = `
+  query ($search: String, $page: Int, $perPage: Int) {
+    Page(page: $page, perPage: $perPage) {
+      studios(search: $search, sort: [SEARCH_MATCH, FAVOURITES_DESC]) {
+        id
+        name
+        isAnimationStudio
+      }
+    }
+  }
 `;
 
 // Fetch only graph IDs/types here. Requesting full media objects recursively
@@ -472,6 +500,13 @@ interface PageMediaResult {
   Page?: { media?: (AniListMedia | null)[] | null } | null;
 }
 
+function isHentaiOrAdult(media: AniListMedia): boolean {
+  if (media.isAdult === true) return true;
+  if (Array.isArray(media.genres) && media.genres.some((g) => g?.toLowerCase() === 'hentai')) return true;
+  if (Array.isArray(media.tags) && media.tags.some((t) => t?.name?.toLowerCase().includes('hentai'))) return true;
+  return false;
+}
+
 const OFFICIAL_GENRES_SET = new Set([
   'action', 'adventure', 'comedy', 'drama', 'ecchi', 'fantasy', 'horror',
   'mahou shoujo', 'mecha', 'music', 'mystery', 'psychological', 'romance',
@@ -570,13 +605,6 @@ export async function queryDiscoverCatalog(params: {
     pages = Array.from({ length: pageCount }, (_, index) => data[`page${index}`] ?? null);
   }
 
-  const isHentaiOrAdult = (media: AniListMedia) => {
-    if (media.isAdult === true) return true;
-    if (Array.isArray(media.genres) && media.genres.some((g) => g?.toLowerCase() === 'hentai')) return true;
-    if (Array.isArray(media.tags) && media.tags.some((t) => t?.name?.toLowerCase().includes('hentai'))) return true;
-    return false;
-  };
-
   const unique = new Map<number, AniListMedia>();
   for (const page of pages) {
     for (const media of page?.media ?? []) {
@@ -588,6 +616,157 @@ export async function queryDiscoverCatalog(params: {
   return {
     items: [...unique.values()],
     hasNextPage: pages[pages.length - 1]?.pageInfo?.hasNextPage === true,
+  };
+}
+
+const VALID_STUDIO_SORTS = new Set(['POPULARITY_DESC', 'TRENDING_DESC', 'SCORE_DESC', 'TITLE_ROMAJI']);
+
+export async function queryStudiosSearch(search: string, perPage = 15): Promise<AniListStudioSummary[]> {
+  const cleanSearch = typeof search === 'string' ? search.trim() : '';
+  if (!cleanSearch) return [];
+
+  const data = await runAniListQuery<{
+    Page?: {
+      studios?: Array<{ id?: number | null; name?: string | null; isAnimationStudio?: boolean | null } | null> | null;
+    } | null;
+  }>(SEARCH_STUDIOS_QUERY, {
+    search: cleanSearch,
+    page: 1,
+    perPage: clampPerPage(perPage, 15),
+  });
+
+  const seen = new Set<number>();
+  const allMatches: AniListStudioSummary[] = [];
+  for (const node of data.Page?.studios ?? []) {
+    if (!node || typeof node.id !== 'number' || node.id <= 0) continue;
+    const name = typeof node.name === 'string' ? node.name.trim() : '';
+    if (!name || seen.has(node.id)) continue;
+    seen.add(node.id);
+    allMatches.push({
+      id: node.id,
+      name,
+      isAnimationStudio: node.isAnimationStudio === true,
+    });
+  }
+
+  const animationOnly = allMatches.filter((studio) => studio.isAnimationStudio);
+  return animationOnly.length > 0 ? animationOnly : allMatches;
+}
+
+export async function queryStudioMedia(params: {
+  studioId?: number;
+  studioName?: string;
+  page: number;
+  perPage: number;
+  pageCount?: number;
+  sort: string;
+}): Promise<{ items: AniListMedia[]; hasNextPage: boolean; studio: { id: number; name: string } | null }> {
+  type StudioMediaPageResult = {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: (AniListMedia | null)[] | null;
+  } | null;
+
+  const hasStudioId = typeof params.studioId === 'number' && Number.isFinite(params.studioId) && params.studioId > 0;
+  const studioId = hasStudioId ? Math.floor(params.studioId!) : undefined;
+  const studioSearch = !hasStudioId && typeof params.studioName === 'string' ? params.studioName.trim() : '';
+
+  if (!studioId && !studioSearch) {
+    return { items: [], hasNextPage: false, studio: null };
+  }
+
+  const pageCount = Math.max(1, Math.min(5, Math.floor(Number(params.pageCount) || 1)));
+  const firstPage = Math.max(1, Math.floor(params.page));
+  const perPage = clampPerPage(params.perPage, 30);
+  const sort = VALID_STUDIO_SORTS.has(params.sort) ? params.sort : 'POPULARITY_DESC';
+
+  const studioVarDecl = studioId ? '$studioId: Int' : '$studioSearch: String';
+  const studioArg = studioId ? 'id: $studioId' : 'search: $studioSearch';
+
+  let studioData: ({ id?: number | null; name?: string | null; media?: StudioMediaPageResult } & Record<string, unknown>) | null = null;
+
+  try {
+    if (pageCount === 1) {
+      const query = `
+        query (${studioVarDecl}, $page: Int, $perPage: Int, $sort: [MediaSort]) {
+          Studio(${studioArg}) {
+            id
+            name
+            media(isMain: true, sort: $sort, page: $page, perPage: $perPage) {
+              pageInfo { hasNextPage }
+              nodes { ...MediaFields }
+            }
+          }
+        }
+        ${MEDIA_FIELDS_FRAGMENT}
+      `;
+      const data = await runAniListQuery<{
+        Studio?: ({ id?: number | null; name?: string | null; media?: StudioMediaPageResult } & Record<string, unknown>) | null;
+      }>(query, {
+        ...(studioId ? { studioId } : { studioSearch }),
+        page: firstPage,
+        perPage,
+        sort: [sort],
+      });
+      studioData = data.Studio ?? null;
+    } else {
+      const pageVariables = Array.from({ length: pageCount }, (_, index) => `$page${index}: Int!`);
+      const mediaSelections = Array.from({ length: pageCount }, (_, index) => `
+        page${index}: media(isMain: true, sort: $sort, page: $page${index}, perPage: $perPage) {
+          pageInfo { hasNextPage }
+          nodes { ...MediaFields }
+        }
+      `).join('\n');
+      const query = `
+        query (${[studioVarDecl, ...pageVariables, '$perPage: Int!', '$sort: [MediaSort]'].join(', ')}) {
+          Studio(${studioArg}) {
+            id
+            name
+            ${mediaSelections}
+          }
+        }
+        ${MEDIA_FIELDS_FRAGMENT}
+      `;
+      const data = await runAniListQuery<{
+        Studio?: ({ id?: number | null; name?: string | null } & Record<string, unknown>) | null;
+      }>(query, {
+        ...(studioId ? { studioId } : { studioSearch }),
+        perPage,
+        sort: [sort],
+        ...Object.fromEntries(Array.from({ length: pageCount }, (_, index) => [`page${index}`, firstPage + index])),
+      });
+      studioData = data.Studio ?? null;
+    }
+  } catch (err: any) {
+    if (/not found/i.test(String(err?.message || ''))) {
+      return { items: [], hasNextPage: false, studio: null };
+    }
+    throw err;
+  }
+
+  if (!studioData) {
+    return { items: [], hasNextPage: false, studio: null };
+  }
+
+  const pages: StudioMediaPageResult[] = pageCount === 1
+    ? [studioData.media ?? null]
+    : Array.from({ length: pageCount }, (_, index) => (studioData?.[`page${index}`] as StudioMediaPageResult) ?? null);
+
+  const unique = new Map<number, AniListMedia>();
+  for (const page of pages) {
+    for (const media of page?.nodes ?? []) {
+      if (!media || isHentaiOrAdult(media)) continue;
+      if (!unique.has(media.id)) unique.set(media.id, media);
+    }
+  }
+
+  const studio = typeof studioData.id === 'number' && typeof studioData.name === 'string' && studioData.name.trim()
+    ? { id: studioData.id, name: studioData.name.trim() }
+    : null;
+
+  return {
+    items: [...unique.values()],
+    hasNextPage: pages[pages.length - 1]?.pageInfo?.hasNextPage === true,
+    studio,
   };
 }
 

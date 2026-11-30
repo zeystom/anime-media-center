@@ -8,7 +8,7 @@
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, ArrowDownToLine, Bell, BellRing, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Compass, Copy, Download, EyeOff, Film, HardDrive, Heart, Play, Plus, Search, Star, Trash2, Volume2, Wand2, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, ArrowUpRight, Bell, BellRing, Building2, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Compass, Copy, Download, EyeOff, Film, HardDrive, Heart, Play, Plus, Search, Star, Trash2, Volume2, Wand2, X } from 'lucide-react'
 import { DownloadFolderMenu } from '../common/DownloadFolderMenu'
 import { FadeImage } from '../common/FadeImage'
 import type { TrailerModalTarget } from '../common/TrailerModal'
@@ -17,6 +17,8 @@ import type {
   AppSettings,
   CatalogItem,
   CatalogRelatedTitle,
+  DiscoverSeason,
+  DiscoverStudioSelection,
   DubAvailabilityResult,
   FranchiseSeasonInfo,
   Episode,
@@ -53,6 +55,7 @@ import { buildHeroBannerCandidates, invalidateResolvedHeroBanner, useResolvedHer
 // for the renderer process.
 import { parseReleaseCore } from '../../lib/releaseParser/regexEngine.ts'
 import { formatFileSize, formatRelativeAirDate, formatTime, isFolderMovie } from '../../utils/format'
+import { formatSeasonLabel } from '../../utils/hoverCard'
 import { resolveFolderMediaBadge } from '../../utils/mediaBadges'
 import { normalizeAgeRating } from '../../utils/ageRating'
 import { useAgeRatings } from '../../hooks/useAgeRatings'
@@ -105,9 +108,12 @@ export interface AnimeDetailViewProps {
   onUserEntryRemove?: (anilistId: number) => void
   onBackdropProgressChange?: (progress: number) => void
   onSelectGenre?: (genre: string) => void
+  onSelectStudio?: (studio: DiscoverStudioSelection) => void
+  onSelectSeason?: (target: { season: DiscoverSeason; year: number }) => void
   onOpenDownloads?: () => void
   onOpenSettings?: (tab?: SettingsTabId) => void
   onWatchTrailer?: (target: TrailerModalTarget) => void
+  dismissRef?: React.MutableRefObject<(() => boolean) | null>
 }
 
 interface MergedEpisodeRow {
@@ -252,9 +258,12 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
   onUserEntryRemove,
   onBackdropProgressChange,
   onSelectGenre,
+  onSelectStudio,
+  onSelectSeason,
   onOpenDownloads,
   onOpenSettings,
   onWatchTrailer,
+  dismissRef,
 }) => {
   const [details, setDetails] = useState<CatalogItem | null>(null)
   // Hero description expand-on-click (clamped to 3 lines by default). The
@@ -378,6 +387,17 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
 
+      if (
+        descriptionReaderOpen &&
+        !document.querySelector('[data-modal="true"]') &&
+        !document.querySelector('.glass-dropdown')
+      ) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        setDescriptionReaderOpen(false)
+        return
+      }
+
       // Do not close AnimeDetailView if a modal or dialog is open (e.g. SettingsModal)
       const isModalOpen = Boolean(
         document.querySelector('[role="dialog"]') ||
@@ -386,12 +406,6 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       )
       if (isModalOpen) return
 
-      if (descriptionReaderOpen) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        setDescriptionReaderOpen(false)
-        return
-      }
       onClose()
     }
     window.addEventListener('keydown', onKey)
@@ -623,6 +637,26 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     }
     const secondaryTitle = secondaryTitles.length > 0 ? secondaryTitles.join(' · ') : null
 
+    const resolveStudioSource = (item?: { studios?: string[]; studioDetails?: { id: number; name: string }[] } | null): DiscoverStudioSelection[] => {
+      if (!item) return []
+      const byName = new Map<string, DiscoverStudioSelection>()
+      for (const s of item.studioDetails ?? []) {
+        const clean = s.name?.trim()
+        if (!clean) continue
+        const key = clean.toLowerCase()
+        if (!byName.has(key)) byName.set(key, { id: s.id, name: clean })
+      }
+      for (const rawName of item.studios ?? []) {
+        const clean = rawName?.trim()
+        if (!clean) continue
+        const key = clean.toLowerCase()
+        if (!byName.has(key)) byName.set(key, { name: clean })
+      }
+      return Array.from(byName.values())
+    }
+    const detailStudios = resolveStudioSource(details)
+    const studios = detailStudios.length > 0 ? detailStudios : resolveStudioSource(railItem)
+
     return {
       title,
       secondaryTitle,
@@ -634,9 +668,11 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       totalEpisodes: localFolder?.totalEpisodes ?? 0,
       format: details?.format ?? railItem?.format ?? null,
       status: details?.status ?? railItem?.status ?? null,
+      season: details?.season ?? railItem?.season ?? null,
       seasonYear: details?.seasonYear ?? railItem?.seasonYear ?? null,
       nextAiringEpisodeNumber: details?.nextAiringEpisode?.episode ?? railItem?.airingEpisode ?? null,
       genres: details?.genres ?? localFolder?.genres ?? [],
+      studios,
       tagDetails: details?.tagDetails ?? (details?.tags?.map((name) => ({ name, rank: null, isSpoiler: false, category: null })) ?? []),
       description: stripHtml(details?.description ?? localFolder?.synopsis ?? null),
       idMal: details?.idMal ?? railItem?.idMal ?? entryIdMal ?? null,
@@ -1681,6 +1717,50 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     setPickerState(null)
   }
 
+  useEffect(() => {
+    if (!dismissRef) return
+    dismissRef.current = () => {
+      if (pickerState) {
+        handleCancelReleasePicker()
+        return true
+      }
+      if (confirmDeleteSeason) {
+        setConfirmDeleteSeason(false)
+        return true
+      }
+      if (confirmDeleteEpisode !== null) {
+        setConfirmDeleteEpisode(null)
+        return true
+      }
+      if (completedSuggestion) {
+        setCompletedSuggestion(false)
+        return true
+      }
+      if (descriptionReaderOpen) {
+        setDescriptionReaderOpen(false)
+        return true
+      }
+      if (statusDropdownOpen || scoreDropdownOpen) {
+        setStatusDropdownOpen(false)
+        setScoreDropdownOpen(false)
+        return true
+      }
+      return false
+    }
+    return () => {
+      dismissRef.current = null
+    }
+  }, [
+    dismissRef,
+    pickerState,
+    confirmDeleteSeason,
+    confirmDeleteEpisode,
+    completedSuggestion,
+    descriptionReaderOpen,
+    statusDropdownOpen,
+    scoreDropdownOpen,
+  ])
+
   const showBanner = !!hero.bannerUrl
   const showPoster = !!hero.posterUrl && !posterFailed
   const detailBackdropRafRef = useRef<number | null>(null)
@@ -2140,11 +2220,49 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   <span>{Math.round(hero.averageScore)}%</span>
                 </MetaChip>
               )}
-              {hero.seasonYear != null && (
-                <MetaChip>
-                  <span>{hero.seasonYear}</span>
-                </MetaChip>
-              )}
+              {hero.studios.map((studio) => (
+                <button
+                  key={`studio-${studio.id ?? studio.name.toLowerCase()}`}
+                  type="button"
+                  title={`Explore ${studio.name} anime in Discover`}
+                  onClick={() => onSelectStudio?.(studio)}
+                  className="group/studio inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.10] bg-transparent px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold tracking-[0.01em] text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white"
+                >
+                  <Building2 className="h-3 w-3 shrink-0 text-rose-300/85 transition-colors group-hover/studio:text-rose-200" />
+                  <span className="max-w-[220px] truncate">{studio.name}</span>
+                  <ArrowUpRight className="h-3 w-3 shrink-0 text-rose-300 opacity-60 transition-transform group-hover/studio:translate-x-0.5 group-hover/studio:-translate-y-0.5 group-hover/studio:opacity-100" />
+                </button>
+              ))}
+              {(() => {
+                const releaseLabel = formatSeasonLabel(hero.season, hero.seasonYear)
+                if (!releaseLabel) return null
+                const normalizedSeason = typeof hero.season === 'string' ? hero.season.trim().toUpperCase() : ''
+                const validSeason =
+                  normalizedSeason === 'WINTER' ||
+                  normalizedSeason === 'SPRING' ||
+                  normalizedSeason === 'SUMMER' ||
+                  normalizedSeason === 'FALL'
+                    ? (normalizedSeason as DiscoverSeason)
+                    : null
+                if (validSeason && hero.seasonYear != null) {
+                  return (
+                    <button
+                      type="button"
+                      title={`Explore ${releaseLabel} anime in Discover`}
+                      onClick={() => onSelectSeason?.({ season: validSeason, year: hero.seasonYear! })}
+                      className="group/season inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.10] bg-transparent px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold tracking-[0.01em] text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white"
+                    >
+                      <span>{releaseLabel}</span>
+                      <ArrowUpRight className="h-3 w-3 shrink-0 text-rose-300 opacity-60 transition-transform group-hover/season:translate-x-0.5 group-hover/season:-translate-y-0.5 group-hover/season:opacity-100" />
+                    </button>
+                  )
+                }
+                return (
+                  <MetaChip>
+                    <span>{releaseLabel}</span>
+                  </MetaChip>
+                )
+              })()}
               {hero.format && (
                 <MetaChip>
                   <span>{hero.format}</span>

@@ -586,6 +586,118 @@ try {
     assert.strictEqual(resolveEpisodeSubtitleBadge({ hasWhisperSrt: true, hasEmbeddedDubtitles: true })?.label, 'AI Sub');
     assert.strictEqual(resolveEpisodeSubtitleBadge(undefined), null);
   });
+
+  await runCase('navigationHistory tracks studio/related return stack, tab switches, deduplication, and cap', async () => {
+    const {
+      MAX_NAV_HISTORY,
+      pushNavHistory,
+      clearNavHistoryForTabSwitch,
+      popNavHistoryForDetailClose,
+      popNavHistoryForTabBack,
+      getDiscoverBackTargetLabel,
+    } = await import('../src/utils/navigationHistory.ts');
+
+    const sameDetail = (a, b) => a.id === b.id;
+    const animeA = { id: 101, title: 'The Apothecary Diaries Season 3' };
+    const animeB = { id: 102, title: 'The Apothecary Diaries Season 1' };
+
+    // 1. Overview -> Studio -> Discover (discover-return) -> Back restores Overview + original tab
+    let stack = pushNavHistory(
+      [],
+      { kind: 'discover-return', tab: 'home', detailSource: animeA, sourceAnimeTitle: animeA.title },
+      sameDetail,
+    );
+    assert.strictEqual(getDiscoverBackTargetLabel(stack, 'discover'), animeA.title);
+    assert.strictEqual(getDiscoverBackTargetLabel(stack, 'home'), null);
+    const back1 = popNavHistoryForTabBack(stack);
+    assert.deepStrictEqual(back1.restore, {
+      kind: 'discover-return',
+      tab: 'home',
+      detailSource: animeA,
+      sourceAnimeTitle: animeA.title,
+    });
+    assert.strictEqual(back1.nextStack.length, 0);
+
+    // 2. Overview A -> Related -> Overview B -> Studio -> Discover -> Back -> B -> Back -> A -> Back -> close
+    let chain = pushNavHistory(
+      [],
+      { kind: 'related', tab: 'library', detailSource: animeA, sourceAnimeTitle: animeA.title },
+      sameDetail,
+    );
+    chain = pushNavHistory(
+      chain,
+      { kind: 'discover-return', tab: 'library', detailSource: animeB, sourceAnimeTitle: animeB.title },
+      sameDetail,
+    );
+    assert.strictEqual(getDiscoverBackTargetLabel(chain, 'discover'), animeB.title);
+    const stepB = popNavHistoryForTabBack(chain);
+    assert.strictEqual(stepB.restore?.detailSource?.id, 102);
+    assert.strictEqual(stepB.restore?.tab, 'library');
+    const stepA = popNavHistoryForDetailClose(stepB.nextStack);
+    assert.strictEqual(stepA.restore?.detailSource?.id, 101);
+    const stepClose = popNavHistoryForDetailClose(stepA.nextStack);
+    assert.strictEqual(stepClose.restore, null);
+    assert.strictEqual(stepClose.nextStack.length, 0);
+
+    // 3. Discover (discover-return to Overview A) -> open Overview B -> close B keeps discover-return intact -> Back restores A
+    const discoverStack = pushNavHistory(
+      [],
+      { kind: 'discover-return', tab: 'home', detailSource: animeA, sourceAnimeTitle: animeA.title },
+      sameDetail,
+    );
+    const closeB = popNavHistoryForDetailClose(discoverStack);
+    assert.strictEqual(closeB.restore, null);
+    assert.strictEqual(closeB.nextStack.length, 1);
+    assert.strictEqual(getDiscoverBackTargetLabel(closeB.nextStack, 'discover'), animeA.title);
+    const backToA = popNavHistoryForTabBack(closeB.nextStack);
+    assert.strictEqual(backToA.restore?.detailSource?.id, 101);
+
+    // 4. Tab chain home -> library -> downloads -> Back -> library -> Back -> home, and clicking home clears stack
+    let tabStack = clearNavHistoryForTabSwitch([], 'home', 'library');
+    tabStack = clearNavHistoryForTabSwitch(tabStack, 'library', 'downloads');
+    const backToLib = popNavHistoryForTabBack(tabStack);
+    assert.strictEqual(backToLib.restore?.tab, 'library');
+    const backToHome = popNavHistoryForTabBack(backToLib.nextStack);
+    assert.strictEqual(backToHome.restore?.tab, 'home');
+    assert.deepStrictEqual(clearNavHistoryForTabSwitch(tabStack, 'downloads', 'home'), []);
+
+    // 5. Manual tab switch from Discover to Downloads strips stale discover-return
+    let staleStack = clearNavHistoryForTabSwitch([], 'home', 'discover');
+    staleStack = pushNavHistory(
+      staleStack,
+      { kind: 'discover-return', tab: 'discover', detailSource: animeA, sourceAnimeTitle: animeA.title },
+      sameDetail,
+    );
+    const afterSwitch = clearNavHistoryForTabSwitch(staleStack, 'discover', 'downloads');
+    assert.strictEqual(afterSwitch.some((entry) => entry.kind === 'discover-return'), false);
+    assert.strictEqual(getDiscoverBackTargetLabel(afterSwitch, 'discover'), null);
+    assert.strictEqual(afterSwitch[afterSwitch.length - 1]?.tab, 'discover');
+
+    // 6. Deduplication and MAX_NAV_HISTORY cap
+    let dedup = pushNavHistory(
+      [],
+      { kind: 'discover-return', tab: 'home', detailSource: animeA, sourceAnimeTitle: animeA.title },
+      sameDetail,
+    );
+    dedup = pushNavHistory(
+      dedup,
+      { kind: 'discover-return', tab: 'home', detailSource: { ...animeA }, sourceAnimeTitle: animeA.title },
+      sameDetail,
+    );
+    assert.strictEqual(dedup.length, 1);
+
+    let capped = [];
+    for (let i = 0; i < MAX_NAV_HISTORY + 10; i++) {
+      capped = pushNavHistory(
+        capped,
+        { kind: 'related', tab: 'home', detailSource: { id: i + 1 }, sourceAnimeTitle: `Show ${i + 1}` },
+        sameDetail,
+      );
+    }
+    assert.strictEqual(capped.length, MAX_NAV_HISTORY);
+    assert.strictEqual(capped[0].detailSource.id, 11);
+    assert.strictEqual(capped[capped.length - 1].detailSource.id, MAX_NAV_HISTORY + 10);
+  });
 } finally {
   globalThis.fetch = originalFetch;
   try {

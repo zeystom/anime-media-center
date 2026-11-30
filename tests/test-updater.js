@@ -34,7 +34,7 @@ function runTest(name, fn) {
 const bundle = await esbuild.build({
   stdin: {
     contents: `
-      export { isNewerVersion, getAppVersion, computeDeltaOperations, parseLatestYmlMeta } from './electron/updater.ts';
+      export { isNewerVersion, compareVersions, buildAggregatedReleaseNotes, getAppVersion, computeDeltaOperations, parseLatestYmlMeta } from './electron/updater.ts';
       export { StorageService } from './electron/storage.ts';
       export { formatReleaseNotesHtml, convertMarkdownToHtml, sanitizeReleaseNotesHtml } from './src/utils/releaseNotes.ts';
     `,
@@ -73,10 +73,12 @@ const bundle = await esbuild.build({
 const tmpBundlePath = path.join(process.cwd(), '.test_updater_bundle.mjs');
 fs.writeFileSync(tmpBundlePath, bundle.outputFiles[0].text);
 
-let isNewerVersion, getAppVersion, computeDeltaOperations, parseLatestYmlMeta, StorageService, formatReleaseNotesHtml, convertMarkdownToHtml, sanitizeReleaseNotesHtml;
+let isNewerVersion, compareVersions, buildAggregatedReleaseNotes, getAppVersion, computeDeltaOperations, parseLatestYmlMeta, StorageService, formatReleaseNotesHtml, convertMarkdownToHtml, sanitizeReleaseNotesHtml;
 try {
   const mod = await import(pathToFileURL(tmpBundlePath).href);
   isNewerVersion = mod.isNewerVersion;
+  compareVersions = mod.compareVersions;
+  buildAggregatedReleaseNotes = mod.buildAggregatedReleaseNotes;
   getAppVersion = mod.getAppVersion;
   computeDeltaOperations = mod.computeDeltaOperations;
   parseLatestYmlMeta = mod.parseLatestYmlMeta;
@@ -514,6 +516,78 @@ runTest('11.2 parseLatestYmlMeta extracts sha512, size, and path cleanly', () =>
   assert.strictEqual(parsed.sha512, 'abc123==');
   assert.strictEqual(parsed.size, 112233445);
   assert.strictEqual(parsed.path, 'Kaiko-Setup-4.1.3.exe');
+});
+
+// 12. Multi-Version Aggregated Release Notes
+console.log('\n--- TEST SUITE 12: Multi-Version Aggregated Release Notes ---');
+
+runTest('12.1 Upgrading across multiple versions aggregates all intermediate releases descending and ignores drafts/prereleases', () => {
+  const releases = [
+    { tag_name: 'v7.0.2-beta', body: 'Prerelease', prerelease: true, published_at: '2026-11-29T00:00:00Z' },
+    { tag_name: 'v7.0.1', body: '- Hotfix crash on startup', published_at: '2026-11-28T00:00:00Z' },
+    { tag_name: 'v7.0.0', body: '## v7.0.0\n- Major feature', published_at: '2026-11-25T00:00:00Z' },
+    { tag_name: 'v6.0.0', body: '- Hover preview cards', published_at: '2026-11-15T00:00:00Z' },
+    { tag_name: 'v5.1.0', body: '- Franchise graph', published_at: '2026-11-10T00:00:00Z' },
+    { tag_name: 'v5.0.0', body: '- Already installed release', published_at: '2026-11-01T00:00:00Z' },
+    { tag_name: 'v4.1.4', body: '- Much older release', published_at: '2026-10-15T00:00:00Z' },
+    { tag_name: 'v7.0.3', body: 'Draft release', draft: true, published_at: '2026-11-30T00:00:00Z' },
+  ];
+
+  const agg = buildAggregatedReleaseNotes(releases, '7.0.1', '5.0.0');
+  assert.deepStrictEqual(
+    agg.releaseHistory.map((e) => e.version),
+    ['7.0.1', '7.0.0', '6.0.0', '5.1.0'],
+    'Must include all releases > 5.0.0 and <= 7.0.1 in descending semver order'
+  );
+  assert.strictEqual(agg.omittedReleasesCount, 0);
+  assert(agg.releaseNotes.includes('## v7.0.1'), 'Missing heading must be prefixed');
+  assert(agg.releaseNotes.includes('## v7.0.0'), 'Existing version heading must be preserved');
+  assert(!agg.releaseNotes.includes('Already installed release'), 'Must exclude current version 5.0.0');
+  assert(!agg.releaseNotes.includes('Prerelease') && !agg.releaseNotes.includes('Draft release'));
+});
+
+runTest('12.2 compareVersions and sorting handle double-digit version components numerically', () => {
+  assert.strictEqual(compareVersions('7.10.0', '7.2.0'), 1);
+  const releases = [
+    { tag_name: 'v7.2.0', body: 'Minor 2' },
+    { tag_name: 'v7.10.0', body: 'Minor 10' },
+    { tag_name: 'v7.1.0', body: 'Minor 1' },
+  ];
+  const agg = buildAggregatedReleaseNotes(releases, '7.10.0', '7.0.0');
+  assert.deepStrictEqual(agg.releaseHistory.map((e) => e.version), ['7.10.0', '7.2.0', '7.1.0']);
+});
+
+runTest('12.3 Large upgrade gaps cap releaseHistory at 15 entries and report omittedReleasesCount', () => {
+  const releases = Array.from({ length: 20 }, (_, i) => ({
+    tag_name: `v7.0.${i + 1}`,
+    body: `- Fix ${i + 1}`,
+  }));
+  const agg = buildAggregatedReleaseNotes(releases, '7.0.20', '7.0.0');
+  assert.strictEqual(agg.releaseHistory.length, 15);
+  assert.strictEqual(agg.releaseHistory[0].version, '7.0.20');
+  assert.strictEqual(agg.releaseHistory[14].version, '7.0.6');
+  assert.strictEqual(agg.omittedReleasesCount, 5);
+});
+
+runTest('12.4 Fallback latest body is prepended when target version is missing from GitHub list', () => {
+  const releases = [{ tag_name: 'v7.0.0', body: '- Major release' }];
+  const agg = buildAggregatedReleaseNotes(releases, '7.0.1', '6.0.0', '- Emergency hotfix');
+  assert.deepStrictEqual(agg.releaseHistory.map((e) => e.version), ['7.0.1', '7.0.0']);
+  assert(agg.releaseNotes.includes('Emergency hotfix'));
+  assert(agg.releaseNotes.includes('Major release'));
+});
+
+runTest('12.5 Viewing What\'s New on current version includes up to 5 recent releases', () => {
+  const releases = Array.from({ length: 8 }, (_, i) => ({
+    tag_name: `v7.0.${i}`,
+    body: `- Notes ${i}`,
+  }));
+  const agg = buildAggregatedReleaseNotes(releases, '7.0.7', '7.0.7');
+  assert.deepStrictEqual(
+    agg.releaseHistory.map((e) => e.version),
+    ['7.0.7', '7.0.6', '7.0.5', '7.0.4', '7.0.3']
+  );
+  assert.strictEqual(agg.omittedReleasesCount, 0);
 });
 
 console.log('\n================================================================');

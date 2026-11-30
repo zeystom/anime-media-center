@@ -27,12 +27,14 @@ import {
   queryFranchiseMedia,
   queryDiscoverCatalog,
   queryGenreCandidates,
+  queryStudioMedia,
+  queryStudiosSearch,
   type AniListFranchiseNode,
   type AniListMedia,
   type AniListSeason,
   type AniListTag,
 } from './anilist.ts';
-import type { DiscoverCatalogParams } from './types.ts';
+import type { CatalogStudio, DiscoverCatalogParams } from './types.ts';
 
 // --- Public types -----------------------------------------------------------
 
@@ -81,6 +83,7 @@ export interface CatalogItem {
   startDate: { year: number | null; month: number | null; day: number | null } | null;
   nextAiringEpisode: CatalogNextAiringEpisode | null;
   studios: string[];
+  studioDetails?: CatalogStudio[];
   /** Non-original voice actor language codes when fetched via DETAILS_QUERY, or null on list items. */
   dubLanguages: string[] | null;
 }
@@ -393,6 +396,31 @@ export function normalizeMedia(raw: AniListMedia): CatalogItem {
   const rawDescription = typeof raw?.description === 'string' ? raw.description : '';
   const cleanedDescription = rawDescription.replace(/<[^>]+>/g, '').trim();
 
+  const primaryStudioNodes = Array.isArray(raw?.studios?.nodes) ? raw.studios.nodes : [];
+  const fallbackStudioNodes =
+    primaryStudioNodes.length === 0 && Array.isArray(raw?.allStudios?.nodes)
+      ? raw.allStudios.nodes.filter((n) => n?.isAnimationStudio === true)
+      : [];
+  const sourceStudioNodes = primaryStudioNodes.length > 0 ? primaryStudioNodes : fallbackStudioNodes;
+  const seenStudioNames = new Set<string>();
+  const studios: string[] = [];
+  const studioDetails: CatalogStudio[] = [];
+  for (const node of sourceStudioNodes) {
+    const name = typeof node?.name === 'string' ? node.name.trim() : '';
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seenStudioNames.has(key)) continue;
+    seenStudioNames.add(key);
+    studios.push(name);
+    if (typeof node?.id === 'number' && Number.isFinite(node.id) && node.id > 0) {
+      studioDetails.push({
+        id: Math.trunc(node.id),
+        name,
+        ...(typeof node.isAnimationStudio === 'boolean' ? { isAnimationStudio: node.isAnimationStudio } : {}),
+      });
+    }
+  }
+
   return {
     anilistId: raw?.id,
     idMal: typeof raw?.idMal === 'number' ? raw.idMal : null,
@@ -447,9 +475,8 @@ export function normalizeMedia(raw: AniListMedia): CatalogItem {
           timeUntilAiring: raw.nextAiringEpisode.timeUntilAiring,
         }
       : null,
-    studios: Array.isArray(raw?.studios?.nodes)
-      ? raw.studios.nodes.map((n) => n?.name).filter((n): n is string => !!n)
-      : [],
+    studios,
+    studioDetails,
     dubLanguages: extractDubLanguages(raw),
   };
 }
@@ -520,6 +547,23 @@ export async function getPopularSeason(perPage = DEFAULT_LIST_PER_PAGE): Promise
 const DISCOVER_PAGE_SIZE = 30;
 const DISCOVER_FILTERED_PAGE_SIZE = 50;
 const DISCOVER_FILTERED_PAGE_COUNT = 5;
+const DISCOVER_STUDIO_FILTERED_PAGE_COUNT = 4;
+
+function matchesStudio(item: CatalogItem, studioId?: number, studioName?: string): boolean {
+  if (studioId && Array.isArray(item.studioDetails) && item.studioDetails.some((s) => s.id === studioId)) {
+    return true;
+  }
+  if (studioName) {
+    const lower = studioName.toLowerCase();
+    if (Array.isArray(item.studios) && item.studios.some((s) => s.toLowerCase() === lower)) {
+      return true;
+    }
+    if (Array.isArray(item.studioDetails) && item.studioDetails.some((s) => s.name.toLowerCase() === lower)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Filtered, paginated catalog query used by the Discover page. */
 export async function getDiscoverCatalog(
@@ -529,7 +573,14 @@ export async function getDiscoverCatalog(
   const mode = params.mode;
   const page = Math.max(1, Math.min(500, Math.floor(Number(params.page) || 1)));
   const search = typeof params.search === 'string' ? params.search.trim().slice(0, 100) : '';
-  const useSelectedSeason = (mode === 'season' && params.seasonFilterEnabled !== false) || (mode === 'search' && params.searchScope === 'season');
+  const studioId = typeof params.studioId === 'number' && Number.isFinite(params.studioId) && params.studioId > 0
+    ? Math.floor(params.studioId)
+    : undefined;
+  const studioName = typeof params.studioName === 'string' ? params.studioName.trim().slice(0, 100) : '';
+  const useSelectedSeason =
+    (mode === 'season' && params.seasonFilterEnabled !== false) ||
+    (mode === 'recommended' && params.seasonFilterEnabled === true) ||
+    (mode === 'search' && params.searchScope === 'season');
   const { season: currentSeason, year: currentYear } = getCurrentAniListSeason();
   const season = useSelectedSeason ? (params.season || currentSeason) : undefined;
   const seasonYear = useSelectedSeason
@@ -552,6 +603,9 @@ export async function getDiscoverCatalog(
     const recommendations = recommendationSeeds.length > 0 ? await getRecommendations(recommendationSeeds, 100) : [];
     const filtered = recommendations.filter((item) => {
       if (item.isAdult || item.genres.some((g) => g.toLowerCase() === 'hentai')) return false;
+      if ((studioId || studioName) && !matchesStudio(item, studioId, studioName)) return false;
+      if (season && item.season !== season) return false;
+      if (seasonYear && (item.seasonYear ?? item.startDate?.year) !== seasonYear) return false;
       if (inputGenres.length > 0) {
         const matchesAll = inputGenres.every((sel) => {
           const lower = sel.toLowerCase();
@@ -574,6 +628,68 @@ export async function getDiscoverCatalog(
     });
     const start = (page - 1) * DISCOVER_PAGE_SIZE;
     return { items: filtered.slice(start, start + DISCOVER_PAGE_SIZE), page, hasNextPage: filtered.length > start + DISCOVER_PAGE_SIZE };
+  }
+
+  if (studioId || studioName) {
+    const hasExtraStudioFilters = Boolean(
+      search ||
+      season ||
+      seasonYear ||
+      inputGenres.length > 0 ||
+      filters.format ||
+      filters.status ||
+      filters.minScore ||
+      (params.ageRating && params.ageRating !== 'ALL')
+    );
+    const perPage = hasExtraStudioFilters ? DISCOVER_FILTERED_PAGE_SIZE : DISCOVER_PAGE_SIZE;
+    const pageCount = hasExtraStudioFilters ? DISCOVER_STUDIO_FILTERED_PAGE_COUNT : 1;
+    const studioSort = sort === 'TRENDING_DESC' || sort === 'SCORE_DESC' || sort === 'TITLE_ROMAJI' ? sort : 'POPULARITY_DESC';
+    const cacheName = `discover_studio_${crypto.createHash('md5').update(JSON.stringify({ studioId, studioName: studioName.toLowerCase(), sort: studioSort, page, perPage, pageCount })).digest('hex')}`;
+    const batch = await cachedServiceCall(cacheName, 10 * 60 * 1000, async () => {
+      const result = await queryStudioMedia({
+        studioId,
+        studioName: studioId ? undefined : studioName,
+        page,
+        perPage,
+        pageCount,
+        sort: studioSort,
+      });
+      return { items: result.items.map(normalizeMedia), page: page + pageCount - 1, hasNextPage: result.hasNextPage };
+    }, { emptyValue: { items: [], page, hasNextPage: false }, throwOnError: true });
+
+    const filtered = batch.items.filter((item) => {
+      if (item.isAdult || item.genres.some((g) => g.toLowerCase() === 'hentai') || item.tags.some((t) => t.toLowerCase().includes('hentai'))) {
+        return false;
+      }
+      if (search) {
+        const q = search.toLowerCase();
+        const candidates = [
+          item.title.english,
+          item.title.romaji,
+          item.title.native,
+          ...(Array.isArray(item.synonyms) ? item.synonyms : []),
+        ];
+        if (!candidates.some((value) => typeof value === 'string' && value.toLowerCase().includes(q))) {
+          return false;
+        }
+      }
+      if (season && item.season !== season) return false;
+      if (seasonYear && (item.seasonYear ?? item.startDate?.year) !== seasonYear) return false;
+      if (inputGenres.length > 0) {
+        const matchesAll = inputGenres.every((sel) => {
+          const lower = sel.toLowerCase();
+          return item.genres.some((value) => value.toLowerCase() === lower) ||
+            item.tags.some((value) => value.toLowerCase() === lower);
+        });
+        if (!matchesAll) return false;
+      }
+      if (filters.format && item.format !== filters.format) return false;
+      if (filters.status && item.status !== filters.status) return false;
+      if (filters.minScore && (item.averageScore == null || item.averageScore < filters.minScore)) return false;
+      return true;
+    });
+
+    return { items: filtered, page: batch.page, hasNextPage: batch.hasNextPage };
   }
 
   const perPage = params.ageRating && params.ageRating !== 'ALL' ? DISCOVER_FILTERED_PAGE_SIZE : DISCOVER_PAGE_SIZE;
@@ -770,6 +886,23 @@ export async function searchCatalog(query: string): Promise<CatalogItem[]> {
 }
 
 /**
+ * Searches AniList studios by name for the Discover studio picker. TTL 30 min.
+ */
+export async function searchStudios(query: string): Promise<CatalogStudio[]> {
+  const clean = (typeof query === 'string' ? query : '').trim().slice(0, 80);
+  if (!clean) return [];
+  const cacheName = `studio_search_${crypto.createHash('md5').update(clean.toLowerCase()).digest('hex')}`;
+  return cachedServiceCall(cacheName, 30 * 60 * 1000, async () => {
+    const studios = await queryStudiosSearch(clean, 15);
+    return studios.map((studio) => ({
+      id: studio.id,
+      name: studio.name,
+      isAnimationStudio: studio.isAnimationStudio,
+    }));
+  }, { emptyValue: [] });
+}
+
+/**
  * Full catalog details for a single AniList ID (null if the title does not
  * exist — successful misses are negatively cached for the TTL window).
  * TTL 24 h.
@@ -783,7 +916,7 @@ export async function getCatalogDetails(anilistId: number): Promise<CatalogItem 
   }, {
     emptyValue: null,
     isFresh: (entry) => {
-      if (entry.data && (!('trailer' in entry.data) || !('dubLanguages' in entry.data) || !('tagDetails' in entry.data))) {
+      if (entry.data && (!('trailer' in entry.data) || !('dubLanguages' in entry.data) || !('tagDetails' in entry.data) || !('studioDetails' in entry.data))) {
         return false;
       }
       if (entry.data?.status === 'FINISHED') return true;

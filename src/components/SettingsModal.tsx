@@ -91,6 +91,7 @@ interface SettingsModalProps {
   settings: AppSettings;
   onSave: (newSettings: Partial<AppSettings>) => void;
   initialTab?: SettingsTabId;
+  dismissRef?: React.MutableRefObject<(() => boolean) | null>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -99,6 +100,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onSave,
   initialTab,
+  dismissRef,
 }) => {
   const [ffmpegPath, setFfmpegPath] = useState(settings.ffmpegPath);
   const [whisperPath, setWhisperPath] = useState(settings.whisperPath);
@@ -535,17 +537,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleOpenWhatsNew = async (versionToView?: string) => {
     const targetVer = versionToView || updaterState.updateInfo?.version || appVersion;
-    let notes = updaterState.updateInfo?.releaseNotes;
-    if (!notes && window.electronAPI?.getReleaseNotes) {
+    const sameOffer = updaterState.updateInfo?.version === targetVer;
+    let notes = sameOffer ? updaterState.updateInfo?.releaseNotes : null;
+    let history = sameOffer ? updaterState.updateInfo?.releaseHistory : null;
+    let omittedReleasesCount = sameOffer ? (updaterState.updateInfo?.omittedReleasesCount ?? 0) : 0;
+
+    if ((!history || history.length === 0) && window.electronAPI?.getReleaseHistory) {
+      try {
+        const fetched = await window.electronAPI.getReleaseHistory(targetVer, appVersion);
+        if (fetched) {
+          notes = fetched.releaseNotes ?? notes;
+          history = fetched.releaseHistory;
+          omittedReleasesCount = fetched.omittedReleasesCount ?? 0;
+        }
+      } catch {}
+    } else if (!notes && window.electronAPI?.getReleaseNotes) {
       try {
         notes = await window.electronAPI.getReleaseNotes(targetVer);
       } catch {}
     }
+
     setManualUpdateInfo({
       version: targetVer,
-      releaseDate: updaterState.updateInfo?.releaseDate,
+      releaseDate: sameOffer ? updaterState.updateInfo?.releaseDate : undefined,
       releaseNotes: notes || null,
-      downloadUrl: updaterState.updateInfo?.downloadUrl,
+      releaseHistory: history && history.length > 0 ? history : null,
+      omittedReleasesCount,
+      downloadUrl: sameOffer ? updaterState.updateInfo?.downloadUrl : undefined,
     });
     setManualUpdateModalOpen(true);
   };
@@ -587,6 +605,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     onClose();
   };
+
+  const handleCloseRef = useRef(handleClose);
+  handleCloseRef.current = handleClose;
+
+  useEffect(() => {
+    if (!dismissRef) return;
+    if (!isOpen) {
+      dismissRef.current = null;
+      return;
+    }
+    dismissRef.current = () => {
+      if (document.querySelector('[data-select-menu-open="true"]')) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return true;
+      }
+      if (showP2pConsent) {
+        setShowP2pConsent(false);
+        return true;
+      }
+      if (manualUpdateModalOpen) {
+        setManualUpdateModalOpen(false);
+        return true;
+      }
+      handleCloseRef.current();
+      return true;
+    };
+    return () => {
+      dismissRef.current = null;
+    };
+  }, [dismissRef, isOpen, showP2pConsent, manualUpdateModalOpen]);
 
   // Handle Escape key to close (the P2P consent modal handles its own Escape).
   // Yields to an open GlassSelect menu so one Escape press closes only the menu.

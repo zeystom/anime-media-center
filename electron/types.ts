@@ -158,6 +158,17 @@ export type DiscoverMode = 'season' | 'trending' | 'popular' | 'recommended' | '
 export type DiscoverSort = 'RECOMMENDATION' | 'POPULARITY_DESC' | 'TRENDING_DESC' | 'SCORE_DESC' | 'TITLE_ROMAJI' | 'SEARCH_MATCH';
 export type DiscoverAgeRating = 'ALL' | 'G' | 'PG' | 'PG-13' | 'R-17+' | 'R+' | 'NR';
 
+export interface CatalogStudio {
+  id: number;
+  name: string;
+  isAnimationStudio?: boolean;
+}
+
+export interface DiscoverStudioSelection {
+  id?: number;
+  name: string;
+}
+
 export interface DiscoverCatalogParams {
   mode: DiscoverMode;
   search?: string;
@@ -169,6 +180,8 @@ export interface DiscoverCatalogParams {
   genre?: string;
   genres?: string[];
   tags?: string[];
+  studioId?: number;
+  studioName?: string;
   format?: 'TV' | 'TV_SHORT' | 'MOVIE' | 'SPECIAL' | 'OVA' | 'ONA' | 'MUSIC';
   status?: 'FINISHED' | 'RELEASING' | 'NOT_YET_RELEASED' | 'CANCELLED' | 'HIATUS';
   minScore?: number;
@@ -462,10 +475,18 @@ export type UpdaterStatus =
   | 'not-available'
   | 'error';
 
+export interface UpdateReleaseEntry {
+  version: string;
+  releaseDate?: string | null;
+  body: string;
+}
+
 export interface UpdateInfoPayload {
   version: string;
   releaseDate?: string;
   releaseNotes?: string | null;
+  releaseHistory?: UpdateReleaseEntry[] | null;
+  omittedReleasesCount?: number;
   downloadUrl?: string | null;
   fileName?: string | null;
   fileSize?: number | null;

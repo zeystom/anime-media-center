@@ -1,27 +1,48 @@
 import { app, BrowserWindow } from 'electron';
 import { createRequire } from 'module';
 import type { AppUpdater, UpdateInfo } from 'electron-updater';
-import type { UpdaterState, UpdateInfoPayload } from './types.ts';
+import type { UpdaterState, UpdateInfoPayload, UpdateReleaseEntry } from './types.ts';
 import { storage } from './storage.ts';
 
 const require = createRequire(import.meta.url);
 
 export const GITHUB_OWNER = 'zeystom';
 export const GITHUB_REPO = 'anime-media-center';
+export const MAX_AGGREGATED_RELEASES = 15;
+export const CURRENT_VERSION_RECENT_RELEASES = 5;
+
+export interface GitHubReleaseEntry {
+  tag_name?: string | null;
+  name?: string | null;
+  body?: string | null;
+  published_at?: string | null;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: Array<{ name?: string | null; browser_download_url?: string | null; size?: number | null }> | null;
+}
+
+function cleanVersionTag(v?: string | null): string {
+  return typeof v === 'string' ? v.replace(/^v/i, '').trim() : '';
+}
+
+export function compareVersions(a?: string | null, b?: string | null): number {
+  const aClean = cleanVersionTag(a);
+  const bClean = cleanVersionTag(b);
+  const aParts = aClean ? aClean.split('.').map((p) => parseInt(p, 10) || 0) : [0];
+  const bParts = bClean ? bClean.split('.').map((p) => parseInt(p, 10) || 0) : [0];
+  for (let i = 0; i < Math.max(aParts.length, bParts.length); i++) {
+    const ap = aParts[i] ?? 0;
+    const bp = bParts[i] ?? 0;
+    if (ap > bp) return 1;
+    if (ap < bp) return -1;
+  }
+  return 0;
+}
 
 export function isNewerVersion(latest?: string | null, current?: string | null): boolean {
   if (!latest || typeof latest !== 'string') return false;
   if (!current || typeof current !== 'string') return true;
-  const clean = (v: string) => v.replace(/^v/i, '').trim();
-  const lParts = clean(latest).split('.').map((p) => parseInt(p, 10) || 0);
-  const cParts = clean(current).split('.').map((p) => parseInt(p, 10) || 0);
-  for (let i = 0; i < Math.max(lParts.length, cParts.length); i++) {
-    const l = lParts[i] ?? 0;
-    const c = cParts[i] ?? 0;
-    if (l > c) return true;
-    if (l < c) return false;
-  }
-  return false;
+  return compareVersions(latest, current) > 0;
 }
 
 export function getAppVersion(): string {
@@ -95,6 +116,132 @@ export function getAutoUpdater(): AppUpdater | null {
   return autoUpdaterInstance;
 }
 
+export function buildAggregatedReleaseNotes(
+  releases: GitHubReleaseEntry[],
+  targetVersion: string,
+  currentVersion?: string | null,
+  fallbackLatestBody?: string | null
+): {
+  releaseNotes: string | null;
+  releaseHistory: UpdateReleaseEntry[];
+  omittedReleasesCount: number;
+} {
+  const target = cleanVersionTag(targetVersion);
+  const current = cleanVersionTag(currentVersion);
+  const semverPattern = /^\d+(?:\.\d+)+/;
+  const byVersion = new Map<string, UpdateReleaseEntry>();
+
+  for (const rel of Array.isArray(releases) ? releases : []) {
+    if (!rel || rel.draft === true || rel.prerelease === true) continue;
+    const candidateTag = cleanVersionTag(rel.tag_name) || cleanVersionTag(rel.name);
+    if (!candidateTag || !semverPattern.test(candidateTag)) continue;
+    const body = typeof rel.body === 'string' ? rel.body.trim() : '';
+    if (!body) continue;
+    if (!byVersion.has(candidateTag)) {
+      byVersion.set(candidateTag, {
+        version: candidateTag,
+        releaseDate: typeof rel.published_at === 'string' ? rel.published_at : null,
+        body,
+      });
+    }
+  }
+
+  const trimmedFallback = typeof fallbackLatestBody === 'string' ? fallbackLatestBody.trim() : '';
+  if (target && !byVersion.has(target) && trimmedFallback) {
+    byVersion.set(target, {
+      version: target,
+      releaseDate: null,
+      body: trimmedFallback,
+    });
+  }
+
+  const sorted = Array.from(byVersion.values()).sort((a, b) => compareVersions(b.version, a.version));
+  const isUpgrade = Boolean(target && current && isNewerVersion(target, current));
+
+  let selected: UpdateReleaseEntry[] = [];
+  let omittedReleasesCount = 0;
+
+  if (isUpgrade) {
+    const matched = sorted.filter(
+      (entry) => compareVersions(entry.version, target) <= 0 && compareVersions(entry.version, current) > 0
+    );
+    selected = matched.slice(0, MAX_AGGREGATED_RELEASES);
+    omittedReleasesCount = Math.max(0, matched.length - selected.length);
+  } else {
+    const matched = target ? sorted.filter((entry) => compareVersions(entry.version, target) <= 0) : sorted;
+    selected = matched.slice(0, CURRENT_VERSION_RECENT_RELEASES);
+  }
+
+  if (selected.length === 0) {
+    return {
+      releaseNotes: trimmedFallback || null,
+      releaseHistory: trimmedFallback && target ? [{ version: target, releaseDate: null, body: trimmedFallback }] : [],
+      omittedReleasesCount: 0,
+    };
+  }
+
+  let releaseNotes: string;
+  if (selected.length === 1) {
+    releaseNotes = selected[0].body;
+  } else {
+    const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    releaseNotes = selected
+      .map((entry) => {
+        const firstLine = entry.body.split(/\r?\n/, 1)[0]?.trim() || '';
+        const hasVersionHeading =
+          /^#{1,6}\s+/.test(firstLine) &&
+          new RegExp(`\\bv?${escapeRegExp(entry.version)}\\b`, 'i').test(firstLine);
+        return hasVersionHeading ? entry.body : `## v${entry.version}\n\n${entry.body}`;
+      })
+      .join('\n\n---\n\n');
+  }
+
+  return {
+    releaseNotes,
+    releaseHistory: selected,
+    omittedReleasesCount,
+  };
+}
+
+const RELEASES_LIST_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedReleasesList: { data: GitHubReleaseEntry[]; fetchedAt: number } | null = null;
+let inFlightReleasesFetch: Promise<GitHubReleaseEntry[]> | null = null;
+
+export async function fetchGitHubReleasesList(): Promise<GitHubReleaseEntry[]> {
+  if (cachedReleasesList && Date.now() - cachedReleasesList.fetchedAt < RELEASES_LIST_CACHE_TTL_MS) {
+    return cachedReleasesList.data;
+  }
+  if (inFlightReleasesFetch) {
+    return inFlightReleasesFetch;
+  }
+
+  const req = (async () => {
+    try {
+      const resp = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases?per_page=30`, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `Kaiko/${updaterState.currentVersion || getAppVersion()}`,
+        },
+      });
+      if (!resp.ok) {
+        return [];
+      }
+      const data = await resp.json();
+      if (!Array.isArray(data)) return [];
+      cachedReleasesList = { data: data as GitHubReleaseEntry[], fetchedAt: Date.now() };
+      return cachedReleasesList.data;
+    } catch (err) {
+      console.warn('[Updater] Failed to fetch GitHub releases list:', err);
+      return [];
+    } finally {
+      inFlightReleasesFetch = null;
+    }
+  })();
+
+  inFlightReleasesFetch = req;
+  return req;
+}
+
 export async function fetchReleaseNotesForVersion(version: string): Promise<string | null> {
   if (!version) return null;
   try {
@@ -125,6 +272,32 @@ export async function fetchReleaseNotesForVersion(version: string): Promise<stri
     }
   } catch {}
   return null;
+}
+
+export async function fetchReleaseHistoryForUpdate(
+  targetVersion: string,
+  currentVersion?: string | null,
+  fallbackLatestBody?: string | null
+): Promise<{
+  releaseNotes: string | null;
+  releaseHistory: UpdateReleaseEntry[];
+  omittedReleasesCount: number;
+}> {
+  const releases = await fetchGitHubReleasesList();
+  const cleanTarget = cleanVersionTag(targetVersion);
+  const hasTargetInList = cleanTarget
+    ? releases.some((r) => !r?.draft && !r?.prerelease && (cleanVersionTag(r.tag_name) || cleanVersionTag(r.name)) === cleanTarget && typeof r.body === 'string' && r.body.trim().length > 0)
+    : false;
+  let fallbackBody = typeof fallbackLatestBody === 'string' && fallbackLatestBody.trim() ? fallbackLatestBody.trim() : null;
+  if (!fallbackBody && !hasTargetInList && cleanTarget) {
+    fallbackBody = await fetchReleaseNotesForVersion(cleanTarget);
+  }
+  return buildAggregatedReleaseNotes(
+    releases,
+    cleanTarget || targetVersion,
+    currentVersion ?? updaterState.currentVersion,
+    fallbackBody
+  );
 }
 
 export function initUpdater(mainWindowGetter: () => BrowserWindow | null): void {
@@ -169,16 +342,16 @@ export function initUpdater(mainWindowGetter: () => BrowserWindow | null): void 
       notes = rawNotes.map((n) => (typeof n === 'string' ? n : n.note || '')).join('\n');
     }
 
-    if (!notes || !notes.trim()) {
-      notes = await fetchReleaseNotesForVersion(info.version);
-    }
+    const aggregated = await fetchReleaseHistoryForUpdate(info.version, updaterState.currentVersion, notes);
 
     const dlUrl = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${info.version}/Kaiko-Setup-${info.version}.exe`;
     const firstFile = Array.isArray((info as any).files) && (info as any).files.length > 0 ? (info as any).files[0] : null;
     const payload: UpdateInfoPayload = {
       version: info.version,
       releaseDate: info.releaseDate,
-      releaseNotes: notes,
+      releaseNotes: aggregated.releaseNotes ?? notes ?? null,
+      releaseHistory: aggregated.releaseHistory,
+      omittedReleasesCount: aggregated.omittedReleasesCount,
       downloadUrl: dlUrl,
       fileName: `Kaiko-Setup-${info.version}.exe`,
       fileSize: typeof firstFile?.size === 'number' ? firstFile.size : null,
@@ -309,9 +482,9 @@ export async function checkForUpdates(isStartup = false): Promise<UpdaterState> 
           notes = info.releaseNotes.map((n: any) => (typeof n === 'string' ? n : n.note || '')).join('\n');
         }
 
-        if (!notes || !notes.trim()) {
-          notes = await fetchReleaseNotesForVersion(tag);
-        }
+        const aggregated = tag
+          ? await fetchReleaseHistoryForUpdate(tag, cur, notes)
+          : { releaseNotes: notes, releaseHistory: [], omittedReleasesCount: 0 };
 
         const dlUrl = tag
           ? `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${tag}/Kaiko-Setup-${tag}.exe`
@@ -320,7 +493,9 @@ export async function checkForUpdates(isStartup = false): Promise<UpdaterState> 
         const payload: UpdateInfoPayload = {
           version: tag,
           releaseDate: info.releaseDate,
-          releaseNotes: notes,
+          releaseNotes: aggregated.releaseNotes ?? notes ?? null,
+          releaseHistory: aggregated.releaseHistory,
+          omittedReleasesCount: aggregated.omittedReleasesCount,
           downloadUrl: dlUrl,
           fileName: tag ? `Kaiko-Setup-${tag}.exe` : null,
           fileSize: typeof firstFile?.size === 'number' ? firstFile.size : null,
@@ -340,7 +515,14 @@ export async function checkForUpdates(isStartup = false): Promise<UpdaterState> 
           return { ...updaterState };
         } else {
           updaterState.status = 'not-available';
-          updaterState.updateInfo = tag ? { version: tag, releaseNotes: notes } : null;
+          updaterState.updateInfo = tag
+            ? {
+                version: tag,
+                releaseNotes: aggregated.releaseNotes ?? notes ?? null,
+                releaseHistory: aggregated.releaseHistory,
+                omittedReleasesCount: aggregated.omittedReleasesCount,
+              }
+            : null;
           updaterState.error = null;
           isStartupCheckInProgress = false;
           broadcastState();
@@ -355,20 +537,35 @@ export async function checkForUpdates(isStartup = false): Promise<UpdaterState> 
   // Fallback to direct GitHub Releases API check if autoUpdater failed or threw
   if (!checkedViaAutoUpdater) {
     try {
-      const resp = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`, {
-        headers: { 'User-Agent': `Kaiko/${updaterState.currentVersion}` },
-      });
-      if (resp.ok) {
-        const data: any = await resp.json();
-        const tag = (data.tag_name || '').replace(/^v/i, '').trim();
+      const releasesList = await fetchGitHubReleasesList();
+      const semverRegex = /^\d+(?:\.\d+)+/;
+      const validReleases = releasesList
+        .filter((rel) => {
+          if (!rel || rel.draft === true || rel.prerelease === true) return false;
+          const ver = cleanVersionTag(rel.tag_name) || cleanVersionTag(rel.name);
+          return Boolean(ver && semverRegex.test(ver));
+        })
+        .sort((a, b) =>
+          compareVersions(
+            cleanVersionTag(b.tag_name) || cleanVersionTag(b.name),
+            cleanVersionTag(a.tag_name) || cleanVersionTag(a.name)
+          )
+        );
+
+      if (validReleases.length > 0) {
+        const latestRel = validReleases[0];
+        const tag = cleanVersionTag(latestRel.tag_name) || cleanVersionTag(latestRel.name);
         const cur = updaterState.currentVersion;
-        const assets: any[] = Array.isArray(data.assets) ? data.assets : [];
-        const exeAsset = assets.find((a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe'));
+        const assets = Array.isArray(latestRel.assets) ? latestRel.assets : [];
+        const exeAsset = assets.find((a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.exe'));
+        const aggregated = buildAggregatedReleaseNotes(validReleases, tag, cur, latestRel.body);
 
         const payload: UpdateInfoPayload = {
           version: tag,
-          releaseDate: data.published_at,
-          releaseNotes: data.body || null,
+          releaseDate: latestRel.published_at || undefined,
+          releaseNotes: aggregated.releaseNotes,
+          releaseHistory: aggregated.releaseHistory,
+          omittedReleasesCount: aggregated.omittedReleasesCount,
           downloadUrl: exeAsset?.browser_download_url || null,
           fileName: exeAsset?.name || `Kaiko-Setup-${tag}.exe`,
           fileSize: typeof exeAsset?.size === 'number' ? exeAsset.size : null,
@@ -387,7 +584,64 @@ export async function checkForUpdates(isStartup = false): Promise<UpdaterState> 
           return { ...updaterState };
         } else {
           updaterState.status = 'not-available';
-          updaterState.updateInfo = tag ? { version: tag } : null;
+          updaterState.updateInfo = tag
+            ? {
+                version: tag,
+                releaseNotes: aggregated.releaseNotes,
+                releaseHistory: aggregated.releaseHistory,
+                omittedReleasesCount: aggregated.omittedReleasesCount,
+              }
+            : null;
+          updaterState.error = null;
+          isStartupCheckInProgress = false;
+          broadcastState();
+          return { ...updaterState };
+        }
+      }
+
+      const resp = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`, {
+        headers: { 'User-Agent': `Kaiko/${updaterState.currentVersion}` },
+      });
+      if (resp.ok) {
+        const data: any = await resp.json();
+        const tag = (data.tag_name || '').replace(/^v/i, '').trim();
+        const cur = updaterState.currentVersion;
+        const assets: any[] = Array.isArray(data.assets) ? data.assets : [];
+        const exeAsset = assets.find((a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe'));
+        const aggregated = buildAggregatedReleaseNotes([data], tag, cur, data.body);
+
+        const payload: UpdateInfoPayload = {
+          version: tag,
+          releaseDate: data.published_at,
+          releaseNotes: aggregated.releaseNotes,
+          releaseHistory: aggregated.releaseHistory,
+          omittedReleasesCount: aggregated.omittedReleasesCount,
+          downloadUrl: exeAsset?.browser_download_url || null,
+          fileName: exeAsset?.name || `Kaiko-Setup-${tag}.exe`,
+          fileSize: typeof exeAsset?.size === 'number' ? exeAsset.size : null,
+        };
+
+        if (tag && isNewerVersion(tag, cur)) {
+          updaterState.status = 'available';
+          updaterState.updateInfo = payload;
+          updaterState.error = null;
+          broadcastState();
+
+          if (isStartupCheckInProgress) {
+            isStartupCheckInProgress = false;
+            broadcastStartupPrompt(payload);
+          }
+          return { ...updaterState };
+        } else {
+          updaterState.status = 'not-available';
+          updaterState.updateInfo = tag
+            ? {
+                version: tag,
+                releaseNotes: aggregated.releaseNotes,
+                releaseHistory: aggregated.releaseHistory,
+                omittedReleasesCount: aggregated.omittedReleasesCount,
+              }
+            : null;
           updaterState.error = null;
           isStartupCheckInProgress = false;
           broadcastState();

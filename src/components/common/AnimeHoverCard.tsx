@@ -714,7 +714,7 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
       } cursor-pointer overflow-hidden rounded-2xl border border-white/[0.14] bg-[#110d17] text-zinc-100 shadow-[0_24px_64px_rgba(0,0,0,0.88)] ring-1 ring-black/60 select-none`}
     >
       {/* Top 16:9 Banner Artwork */}
-      <div className="group/banner relative h-[168px] w-full overflow-hidden bg-[#16101f]">
+      <div className="relative h-[168px] w-full overflow-hidden bg-[#110d17] [transform:translateZ(0)]">
         {/* Aesthetic blurred placeholder backdrop using already-loaded poster (or subtle radial glow) while wide banner decodes */}
         {data.posterUrl ? (
           <img
@@ -762,7 +762,7 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
               activeArt.isPortraitPoster ? 'object-[center_22%]' : ''
             } ${
               artLoaded
-                ? 'opacity-100 scale-100 group-hover/banner:scale-[1.03]'
+                ? 'opacity-100 scale-100'
                 : 'opacity-0 scale-[1.03]'
             }`}
           />
@@ -772,8 +772,9 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
           </div>
         )}
 
-        {/* Bottom & subtle top readability vignette blending into the card surface */}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#110d17] via-[#110d17]/50 to-black/25" />
+        {/* Bottom & subtle top readability vignette blending into the card surface.
+            Extend 2px past the edges so GPU scale animations / fractional DPI never expose a 1px seam. */}
+        <div className="pointer-events-none absolute inset-x-[-1px] top-0 bottom-[-2px] bg-gradient-to-t from-[#110d17] from-[3%] via-[#110d17]/50 to-black/25" />
 
         {hasTopBadges && (
           <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex flex-wrap items-center gap-1.5">

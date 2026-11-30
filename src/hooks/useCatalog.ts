@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AiringEntry, CatalogItem, CatalogTrailer, GenrePickRail } from '../types'
+import type { AiringEntry, CatalogItem, CatalogStudio, CatalogTrailer, GenrePickRail } from '../types'
 import { resolveAnimeTitle } from '../utils/title'
 
 /**
@@ -24,6 +24,7 @@ export interface RailItem {
   isAdult?: boolean
   genres?: string[]
   studios?: string[]
+  studioDetails?: CatalogStudio[]
   season?: string | null
   seasonYear?: number | null
   airingAt?: number | null
@@ -103,6 +104,7 @@ export function toRailItem(item: CatalogItem | AiringEntry): RailItem {
     isAdult: catalog.isAdult,
     genres: catalog.genres,
     studios: catalog.studios,
+    studioDetails: catalog.studioDetails,
     season: catalog.season ?? null,
     seasonYear: catalog.seasonYear ?? catalog.startDate?.year ?? null,
     airingAt: catalog.nextAiringEpisode ? catalog.nextAiringEpisode.airingAt : null,

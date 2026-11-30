@@ -178,6 +178,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAiringSchedule: (weekOffset?: number) => ipcRenderer.invoke('catalog:airing-schedule', weekOffset),
   getCatalogRecommendations: (seeds?: number[]) => ipcRenderer.invoke('catalog:recommendations', seeds),
   searchCatalog: (query: string) => ipcRenderer.invoke('catalog:search', query),
+  searchStudios: (query: string) => ipcRenderer.invoke('catalog:search-studios', query),
   getDiscoverCatalog: (params: DiscoverCatalogParams) => ipcRenderer.invoke('catalog:discover', params),
   getCatalogDetails: (anilistId: number) => ipcRenderer.invoke('catalog:details', anilistId),
   getAnimeTrailer: (params: { anilistId?: number | null; idMal?: number | null; title?: string | null }) =>
@@ -262,6 +263,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),
   installUpdate: () => ipcRenderer.invoke('updater:install'),
   getReleaseNotes: (version?: string) => ipcRenderer.invoke('updater:get-release-notes', version),
+  getReleaseHistory: (targetVersion?: string, currentVersion?: string) =>
+    ipcRenderer.invoke('updater:get-release-history', targetVersion, currentVersion),
   onUpdaterStateChanged: (callback: (state: import('./types').UpdaterState) => void) => {
     const handler = (_event: any, state: import('./types').UpdaterState) => callback(state);
     ipcRenderer.on('updater:state-changed', handler);

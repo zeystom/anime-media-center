@@ -193,6 +193,7 @@ export interface ElectronAPI {
   getAiringSchedule: (weekOffset?: number) => Promise<AiringEntry[]>;
   getCatalogRecommendations: (seeds?: number[]) => Promise<CatalogItem[]>;
   searchCatalog: (query: string) => Promise<CatalogItem[]>;
+  searchStudios?: (query: string) => Promise<import('../../electron/types').CatalogStudio[]>;
   getDiscoverCatalog: (params: import('../../electron/types').DiscoverCatalogParams) => Promise<DiscoverCatalogPage>;
   getCatalogDetails: (anilistId: number) => Promise<CatalogItem | null>;
   getAnimeTrailer?: (params: { anilistId?: number | null; idMal?: number | null; title?: string | null }) => Promise<CatalogTrailer | null>;
@@ -259,6 +260,11 @@ export interface ElectronAPI {
   downloadUpdate: () => Promise<{ success: boolean; error?: string }>;
   installUpdate: () => Promise<{ success: boolean }>;
   getReleaseNotes: (version?: string) => Promise<string | null>;
+  getReleaseHistory?: (targetVersion?: string, currentVersion?: string) => Promise<{
+    releaseNotes: string | null;
+    releaseHistory: import('../../electron/types').UpdateReleaseEntry[];
+    omittedReleasesCount: number;
+  }>;
   onUpdaterStateChanged: (callback: (state: import('../../electron/types').UpdaterState) => void) => () => void;
   onStartupUpdateAvailable: (callback: (info: import('../../electron/types').UpdateInfoPayload) => void) => () => void;
 }

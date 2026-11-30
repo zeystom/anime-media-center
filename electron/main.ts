@@ -22,7 +22,7 @@ import { extractEpisodeNumber } from './episodes';
 import { parseReleaseCore } from '../src/lib/releaseParser/regexEngine.ts';
 import { classifyRelease, getTorrentLanguageLabel, matchesReleaseLanguagePreferences, type TorrentLanguageCode } from '../src/lib/releaseParser/releaseClassification.ts';
 import { checkEpisodeDownloading, isFolderDownloading } from './torrents';
-import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, getCatalogDetails, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons, setCatalogUpdatedListener } from './catalog';
+import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, searchStudios, getCatalogDetails, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons, setCatalogUpdatedListener } from './catalog';
 import { queryAnimeCharacters } from './anilist';
 import { fetchRemoteEpisodes, getFastHeroBannerSources, isAniZipCacheFresh, readCachedHeroBanners, saveCachedHeroBanner, setRemoteEpisodesUpdateListener } from './aniZip';
 import { warmFribbIndex } from './fribb';
@@ -43,6 +43,7 @@ import {
   getAppVersion,
   getStartupUpdateInfo,
   fetchReleaseNotesForVersion,
+  fetchReleaseHistoryForUpdate,
 } from './updater';
 import {
   initWhisperEngineDownloader,
@@ -1841,6 +1842,10 @@ function setupIpcHandlers() {
     return searchCatalog(query);
   });
 
+  ipcMain.handle('catalog:search-studios', async (_event, query: string) => {
+    return searchStudios(typeof query === 'string' ? query : '');
+  });
+
   ipcMain.handle('catalog:discover', async (_event, params: DiscoverCatalogParams) => {
     const librarySeeds = Object.values(userLibrary.getAll())
       .filter((entry) => (entry.status === 'watching' || entry.status === 'completed') && entry.anilistId < MAL_ONLY_ANILIST_ID_BASE)
@@ -2511,6 +2516,9 @@ function setupIpcHandlers() {
   ipcMain.handle('updater:download', async () => downloadUpdate());
   ipcMain.handle('updater:get-release-notes', async (_event, version?: string) =>
     fetchReleaseNotesForVersion(version || getAppVersion())
+  );
+  ipcMain.handle('updater:get-release-history', async (_event, targetVersion?: string, currentVersion?: string) =>
+    fetchReleaseHistoryForUpdate(targetVersion || getAppVersion(), currentVersion ?? getAppVersion())
   );
   ipcMain.handle('updater:install', async () => {
     installUpdate();

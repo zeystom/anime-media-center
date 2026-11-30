@@ -5,7 +5,7 @@ import { StartupReveal } from './components/StartupReveal';
 import { HomeView, DiscoverNavigationTarget } from './components/Home/HomeView';
 import type { DetailSource } from './components/AnimeDetail/AnimeDetailView';
 import { CompletionPrompt, CompletionPromptData } from './components/common/CompletionPrompt';
-import { AnimeFolder, DiscoverMode, Episode, AppSettings, PlaybackProgress, UserLibraryEntry, P2pState, UpdateInfoPayload } from './types';
+import { AnimeFolder, DiscoverMode, DiscoverSeason, DiscoverStudioSelection, Episode, AppSettings, PlaybackProgress, UserLibraryEntry, P2pState, UpdateInfoPayload } from './types';
 import type { CatalogRelatedTitle } from './types';
 import { useLocalStatus } from './hooks/useLocalStatus';
 import { ToastProvider, showGlobalToast } from './components/Toast';
@@ -14,6 +14,15 @@ import { toRailItem } from './hooks/useCatalog';
 import type { RailItem } from './hooks/useCatalog';
 import { useActiveHeroBannerUrl } from './utils/heroBanner';
 import { markScrollActivity } from './utils/scrollState';
+import {
+  clearNavHistoryForTabSwitch,
+  getDiscoverBackTargetLabel,
+  popNavHistoryForDetailClose,
+  popNavHistoryForTabBack,
+  pushNavHistory,
+  type AppTab,
+  type NavHistoryEntry,
+} from './utils/navigationHistory';
 import { resolveNotificationActionMeta, type AppNotification, type FavouriteAnime, type FollowedAnime, type LibraryCollectionFilter, type SettingsTabId } from './types/notifications';
 import { UpdatePromptModal } from './components/UpdatePromptModal';
 import { TrailerModal, type TrailerModalTarget } from './components/common/TrailerModal';
@@ -153,10 +162,12 @@ function airingMatchesLibrary(entry: { anilistId: number; title: string }, folde
 
 export const App: React.FC = () => {
   // Navigation & View state
-  const [currentTab, setCurrentTab] = useState<'home' | 'discover' | 'library' | 'schedule' | 'downloads' | 'whisper'>('home');
+  const [currentTab, setCurrentTab] = useState<AppTab>('home');
   const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set(['home']));
   const [discoverInitialMode, setDiscoverInitialMode] = useState<Exclude<DiscoverMode, 'search'> | null>(null);
   const [discoverInitialGenre, setDiscoverInitialGenre] = useState<string | null>(null);
+  const [discoverInitialStudio, setDiscoverInitialStudio] = useState<DiscoverStudioSelection | null>(null);
+  const [discoverInitialSeason, setDiscoverInitialSeason] = useState<{ season: DiscoverSeason; year: number } | null>(null);
   const [activePlayerEpisode, setActivePlayerEpisode] = useState<Episode | null>(null);
   // Mirrors `activePlayerEpisode` for non-reactive readers (toast gating in
   // addNotification) so IPC listeners never re-subscribe on play/stop.
@@ -170,6 +181,19 @@ export const App: React.FC = () => {
   const handleClosePlayerRef = useRef<() => Promise<void>>(async () => {});
   const [isWhisperActive, setIsWhisperActive] = useState<boolean>(false);
   const [detailSource, setDetailSource] = useState<DetailSource | null>(null);
+  const [navHistory, setNavHistory] = useState<NavHistoryEntry<DetailSource>[]>([]);
+  const navHistoryRef = useRef<NavHistoryEntry<DetailSource>[]>([]);
+  const currentTabRef = useRef<AppTab>(currentTab);
+  const detailSourceRef = useRef<DetailSource | null>(detailSource);
+  navHistoryRef.current = navHistory;
+  currentTabRef.current = currentTab;
+  detailSourceRef.current = detailSource;
+  const navbarDismissRef = useRef<(() => boolean) | null>(null);
+  const settingsDismissRef = useRef<(() => boolean) | null>(null);
+  const detailDismissRef = useRef<(() => boolean) | null>(null);
+  const discoverDismissRef = useRef<(() => boolean) | null>(null);
+  const discoverScrollRef = useRef<HTMLDivElement | null>(null);
+  const navigateBackRef = useRef<() => void>(() => {});
   // Navbar backdrop progress lives OUTSIDE React state: scroll updates flow
   // through a tiny pub-sub so only the navbar re-renders per scroll step —
   // never the whole Home/Discover/Details page tree (scroll FPS).
@@ -245,32 +269,86 @@ export const App: React.FC = () => {
     }
   }, [currentTab, detailSource]);
 
+  const updateNavHistory = useCallback((next: NavHistoryEntry<DetailSource>[]) => {
+    navHistoryRef.current = next;
+    setNavHistory(next);
+  }, []);
+  const updateCurrentTab = useCallback((tab: AppTab) => {
+    currentTabRef.current = tab;
+    setCurrentTab(tab);
+  }, []);
+  const updateDetailSource = useCallback((source: DetailSource | null) => {
+    detailSourceRef.current = source;
+    setDetailSource(source);
+  }, []);
+  const getDetailSourceTitle = useCallback((source: DetailSource): string => {
+    if (source.kind === 'catalog') return source.item.title || 'Anime';
+    return source.folder.canonicalTitle || cleanSeriesTitle(source.folder.folderName) || source.folder.folderName || 'Anime';
+  }, []);
+  const isSameDetailSource = useCallback((a: DetailSource, b: DetailSource): boolean => {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === 'catalog' && b.kind === 'catalog') return a.item.anilistId === b.item.anilistId;
+    if (a.kind === 'local' && b.kind === 'local') {
+      return a.folder.folderPath.replace(/[/\\]+$/, '').toLowerCase() === b.folder.folderPath.replace(/[/\\]+$/, '').toLowerCase();
+    }
+    return false;
+  }, []);
+  const pushNavEntry = useCallback((entry: NavHistoryEntry<DetailSource>) => {
+    updateNavHistory(pushNavHistory(navHistoryRef.current, entry, isSameDetailSource));
+  }, [updateNavHistory, isSameDetailSource]);
+  const scrollDiscoverToTop = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      discoverScrollRef.current?.scrollTo({ top: 0 });
+    });
+  }, []);
+
   // Stable handlers for the memoized page views below: identical identities
   // let React.memo skip entire page trees during unrelated App re-renders
   // (P2P progress bursts, notification churn, ...).
-  const handleSelectTab = useCallback((tab: 'home' | 'discover' | 'library' | 'schedule' | 'downloads' | 'whisper') => {
+  const handleSelectTab = useCallback((tab: AppTab) => {
+    navbarDismissRef.current?.();
+    updateNavHistory(clearNavHistoryForTabSwitch(navHistoryRef.current, currentTabRef.current, tab));
     setInitialDownloadEpisode(null);
-    setDetailSource(null);
-    setCurrentTab(tab);
-  }, []);
+    updateDetailSource(null);
+    updateCurrentTab(tab);
+  }, [updateNavHistory, updateDetailSource, updateCurrentTab]);
   const handleOpenSettings = useCallback((tab?: SettingsTabId) => {
+    navbarDismissRef.current?.();
     setSettingsInitialTab(typeof tab === 'string' ? tab : undefined);
     setSettingsMounted(true);
     setSettingsOpen(true);
   }, []);
-  const handleSelectCatalogItem = useCallback((item: RailItem) => setDetailSource({ kind: 'catalog', item }), []);
-  const handleSelectLocalFolder = useCallback((folder: AnimeFolder) => setDetailSource({ kind: 'local', folder }), []);
+  const handleSelectCatalogItem = useCallback((item: RailItem) => updateDetailSource({ kind: 'catalog', item }), [updateDetailSource]);
+  const handleSelectLocalFolder = useCallback((folder: AnimeFolder) => updateDetailSource({ kind: 'local', folder }), [updateDetailSource]);
   const handleSelectSearchItem = useCallback((item: RailItem) => {
+    navbarDismissRef.current?.();
+    const nextSource: DetailSource = { kind: 'catalog', item };
+    const current = detailSourceRef.current;
+    if (current && !isSameDetailSource(current, nextSource)) {
+      pushNavEntry({
+        kind: 'related',
+        tab: currentTabRef.current,
+        detailSource: current,
+        sourceAnimeTitle: getDetailSourceTitle(current),
+      });
+    }
     setInitialDownloadEpisode(null);
-    setDetailSource({ kind: 'catalog', item });
-  }, []);
-  const handleCloseDetails = useCallback(() => {
-    setInitialDownloadEpisode(null);
-    setDetailSource(null);
-  }, []);
-  const handleOpenSchedule = useCallback(() => setCurrentTab('schedule'), []);
+    updateDetailSource(nextSource);
+  }, [isSameDetailSource, pushNavEntry, getDetailSourceTitle, updateDetailSource]);
+  const handleOpenSchedule = useCallback(() => {
+    if (currentTabRef.current !== 'schedule') {
+      pushNavEntry({ kind: 'tab', tab: currentTabRef.current, detailSource: null });
+    }
+    updateCurrentTab('schedule');
+  }, [pushNavEntry, updateCurrentTab]);
   const handleOpenDiscover = useCallback((target?: DiscoverNavigationTarget) => {
-    setDetailSource(null);
+    navbarDismissRef.current?.();
+    if (currentTabRef.current !== 'discover' && !detailSourceRef.current) {
+      pushNavEntry({ kind: 'tab', tab: currentTabRef.current, detailSource: null });
+    }
+    updateDetailSource(null);
+    setDiscoverInitialStudio(null);
+    setDiscoverInitialSeason(null);
     if (target?.genre) {
       setDiscoverInitialGenre(target.genre);
       setDiscoverInitialMode(target.mode ?? null);
@@ -278,17 +356,77 @@ export const App: React.FC = () => {
       setDiscoverInitialGenre(null);
       setDiscoverInitialMode(target.mode);
     }
-    setCurrentTab('discover');
-  }, []);
+    updateCurrentTab('discover');
+    scrollDiscoverToTop();
+  }, [pushNavEntry, updateDetailSource, updateCurrentTab, scrollDiscoverToTop]);
   const handleSelectGenre = useCallback((genre: string) => {
-    setDetailSource(null);
+    const current = detailSourceRef.current;
+    if (current) {
+      pushNavEntry({
+        kind: 'discover-return',
+        tab: currentTabRef.current,
+        detailSource: current,
+        sourceAnimeTitle: getDetailSourceTitle(current),
+      });
+    }
+    updateDetailSource(null);
+    setDiscoverInitialStudio(null);
+    setDiscoverInitialSeason(null);
     setDiscoverInitialGenre(genre);
-    setCurrentTab('discover');
-  }, []);
+    updateCurrentTab('discover');
+    scrollDiscoverToTop();
+  }, [pushNavEntry, getDetailSourceTitle, updateDetailSource, updateCurrentTab, scrollDiscoverToTop]);
+  const handleSelectStudio = useCallback((studio: DiscoverStudioSelection) => {
+    const current = detailSourceRef.current;
+    if (current) {
+      pushNavEntry({
+        kind: 'discover-return',
+        tab: currentTabRef.current,
+        detailSource: current,
+        sourceAnimeTitle: getDetailSourceTitle(current),
+      });
+    }
+    updateDetailSource(null);
+    setDiscoverInitialGenre(null);
+    setDiscoverInitialMode(null);
+    setDiscoverInitialSeason(null);
+    setDiscoverInitialStudio(studio);
+    updateCurrentTab('discover');
+    scrollDiscoverToTop();
+  }, [pushNavEntry, getDetailSourceTitle, updateDetailSource, updateCurrentTab, scrollDiscoverToTop]);
+  const handleSelectSeason = useCallback((target: { season: DiscoverSeason; year: number }) => {
+    const current = detailSourceRef.current;
+    if (current) {
+      pushNavEntry({
+        kind: 'discover-return',
+        tab: currentTabRef.current,
+        detailSource: current,
+        sourceAnimeTitle: getDetailSourceTitle(current),
+      });
+    }
+    updateDetailSource(null);
+    setDiscoverInitialGenre(null);
+    setDiscoverInitialMode(null);
+    setDiscoverInitialStudio(null);
+    setDiscoverInitialSeason(target);
+    updateCurrentTab('discover');
+    scrollDiscoverToTop();
+  }, [pushNavEntry, getDetailSourceTitle, updateDetailSource, updateCurrentTab, scrollDiscoverToTop]);
   const handleClearDiscoverMode = useCallback(() => setDiscoverInitialMode(null), []);
   const handleClearDiscoverGenre = useCallback(() => setDiscoverInitialGenre(null), []);
+  const handleClearDiscoverStudio = useCallback(() => setDiscoverInitialStudio(null), []);
+  const handleClearDiscoverSeason = useCallback(() => setDiscoverInitialSeason(null), []);
   const handleOpenRelated = useCallback((item: CatalogRelatedTitle) => {
-    setDetailSource({
+    const current = detailSourceRef.current;
+    if (current) {
+      pushNavEntry({
+        kind: 'related',
+        tab: currentTabRef.current,
+        detailSource: current,
+        sourceAnimeTitle: getDetailSourceTitle(current),
+      });
+    }
+    updateDetailSource({
       kind: 'catalog',
       item: {
         anilistId: item.anilistId,
@@ -300,10 +438,12 @@ export const App: React.FC = () => {
         format: item.format || undefined,
         status: item.status || undefined,
         genres: item.genres,
+        studios: item.studios,
+        studioDetails: item.studioDetails,
         seasonYear: item.seasonYear,
       },
     });
-  }, []);
+  }, [pushNavEntry, getDetailSourceTitle, updateDetailSource]);
   const handleUserEntryChange = useCallback((entry: UserLibraryEntry) => {
     setUserEntries((prev) => ({ ...prev, [entry.anilistId]: entry }));
   }, []);
@@ -315,11 +455,34 @@ export const App: React.FC = () => {
     });
   }, []);
   const handleOpenWhisperFolder = useCallback((folder: AnimeFolder) => {
+    const current = detailSourceRef.current;
+    if (current) {
+      pushNavEntry({
+        kind: 'detail-return',
+        tab: currentTabRef.current,
+        detailSource: current,
+        sourceAnimeTitle: getDetailSourceTitle(current),
+      });
+    }
     setSelectedFolder(folder);
     setInitialDownloadEpisode(null);
-    setDetailSource(null);
-    setCurrentTab('whisper');
-  }, []);
+    updateDetailSource(null);
+    updateCurrentTab('whisper');
+  }, [pushNavEntry, getDetailSourceTitle, updateDetailSource, updateCurrentTab]);
+  const handleOpenDownloadsFromDetail = useCallback(() => {
+    const current = detailSourceRef.current;
+    if (current) {
+      pushNavEntry({
+        kind: 'detail-return',
+        tab: currentTabRef.current,
+        detailSource: current,
+        sourceAnimeTitle: getDetailSourceTitle(current),
+      });
+    }
+    setInitialDownloadEpisode(null);
+    updateDetailSource(null);
+    updateCurrentTab('downloads');
+  }, [pushNavEntry, getDetailSourceTitle, updateDetailSource, updateCurrentTab]);
 
   // Library & Data state
   const [settings, setSettings] = useState<AppSettings>({
@@ -411,6 +574,61 @@ export const App: React.FC = () => {
   visibleFoldersActionRef.current = visibleFolders;
   const handleRefreshLibraryRef = useRef<() => Promise<void>>(async () => {});
 
+  const resolveRestoredDetailSource = useCallback((source: DetailSource): DetailSource | null => {
+    if (source.kind === 'catalog') return source;
+    const norm = source.folder.folderPath.replace(/[/\\]+$/, '').toLowerCase();
+    const liveFolder = visibleFoldersActionRef.current.find(
+      (f) => f.folderPath.replace(/[/\\]+$/, '').toLowerCase() === norm
+    );
+    if (liveFolder) return { kind: 'local', folder: liveFolder };
+    if (source.folder.anilistId != null) {
+      return {
+        kind: 'catalog',
+        item: {
+          anilistId: source.folder.anilistId,
+          title: source.folder.canonicalTitle || cleanSeriesTitle(source.folder.folderName) || source.folder.folderName,
+          posterUrl: source.folder.posterUrl ?? null,
+          bannerUrl: source.folder.bannerUrl ?? null,
+          averageScore: source.folder.averageScore ?? null,
+          episodesCount: source.folder.totalEpisodes || null,
+          genres: source.folder.genres,
+        },
+      };
+    }
+    return null;
+  }, []);
+
+  const handleCloseDetails = useCallback(() => {
+    let stack = navHistoryRef.current;
+    while (true) {
+      const { nextStack, restore } = popNavHistoryForDetailClose(stack);
+      if (!restore || !restore.detailSource) {
+        updateNavHistory(nextStack);
+        setInitialDownloadEpisode(null);
+        updateDetailSource(null);
+        return;
+      }
+      stack = nextStack;
+      const resolved = resolveRestoredDetailSource(restore.detailSource);
+      if (resolved) {
+        updateNavHistory(nextStack);
+        setInitialDownloadEpisode(null);
+        updateDetailSource(resolved);
+        return;
+      }
+    }
+  }, [resolveRestoredDetailSource, updateNavHistory, updateDetailSource]);
+
+  const navigateToTabPreservingHistory = useCallback((tab: AppTab) => {
+    navbarDismissRef.current?.();
+    if (currentTabRef.current !== tab && !detailSourceRef.current) {
+      pushNavEntry({ kind: 'tab', tab: currentTabRef.current, detailSource: null });
+    }
+    setInitialDownloadEpisode(null);
+    updateDetailSource(null);
+    updateCurrentTab(tab);
+  }, [pushNavEntry, updateDetailSource, updateCurrentTab]);
+
   const markNotificationRead = useCallback((id: string) => {
     setNotifications((previous) => previous.map((item) => item.id === id ? { ...item, read: true } : item));
   }, []);
@@ -423,11 +641,9 @@ export const App: React.FC = () => {
 
   const handleOpenLibraryFilter = useCallback((filter: LibraryCollectionFilter) => {
     exitPlayerIfOpen();
-    setInitialDownloadEpisode(null);
-    setDetailSource(null);
     setLibraryInitialFilter(filter);
-    setCurrentTab('library');
-  }, [exitPlayerIfOpen]);
+    navigateToTabPreservingHistory('library');
+  }, [exitPlayerIfOpen, navigateToTabPreservingHistory]);
 
   const handleNotificationAction = useCallback((item: AppNotification) => {
     const { actionType } = resolveNotificationActionMeta(item);
@@ -475,9 +691,7 @@ export const App: React.FC = () => {
 
     if (actionType === 'open-downloads') {
       exitPlayerIfOpen();
-      setInitialDownloadEpisode(null);
-      setDetailSource(null);
-      setCurrentTab('downloads');
+      navigateToTabPreservingHistory('downloads');
       return;
     }
 
@@ -487,9 +701,7 @@ export const App: React.FC = () => {
       if (folder) {
         setSelectedFolder(folder);
       }
-      setInitialDownloadEpisode(null);
-      setDetailSource(null);
-      setCurrentTab('whisper');
+      navigateToTabPreservingHistory('whisper');
       return;
     }
 
@@ -500,7 +712,7 @@ export const App: React.FC = () => {
           const ep = folder.episodes.find((entry) => entry.filePath.toLowerCase() === targetLower);
           if (ep && !ep.isDownloading) {
             setInitialDownloadEpisode(null);
-            setDetailSource(null);
+            updateDetailSource(null);
             handlePlayEpisodeRef.current(ep);
             return;
           }
@@ -509,17 +721,13 @@ export const App: React.FC = () => {
       exitPlayerIfOpen();
       const folder = findMatchingFolder();
       if (folder) setSelectedFolder(folder);
-      setInitialDownloadEpisode(null);
-      setDetailSource(null);
-      setCurrentTab('whisper');
+      navigateToTabPreservingHistory('whisper');
       return;
     }
 
     if (actionType === 'manual-pick' && item.anilistId && item.episode) {
       exitPlayerIfOpen();
-      setInitialDownloadEpisode(null);
-      setManualPickRequest({ anilistId: item.anilistId, episode: item.episode });
-      setDetailSource({
+      const nextSource: DetailSource = {
         kind: 'catalog',
         item: toRailItem({
           anilistId: item.anilistId,
@@ -529,14 +737,25 @@ export const App: React.FC = () => {
           episode: item.episode,
           airingAt: Math.floor(item.createdAt / 1000),
         }),
-      });
+      };
+      const current = detailSourceRef.current;
+      if (current && !isSameDetailSource(current, nextSource)) {
+        pushNavEntry({
+          kind: 'related',
+          tab: currentTabRef.current,
+          detailSource: current,
+          sourceAnimeTitle: getDetailSourceTitle(current),
+        });
+      }
+      setInitialDownloadEpisode(null);
+      setManualPickRequest({ anilistId: item.anilistId, episode: item.episode });
+      updateDetailSource(nextSource);
       return;
     }
 
     if (actionType === 'find-episode' && item.anilistId && item.episode) {
       exitPlayerIfOpen();
-      setInitialDownloadEpisode(item.episode);
-      setDetailSource({
+      const nextSource: DetailSource = {
         kind: 'catalog',
         item: toRailItem({
           anilistId: item.anilistId,
@@ -546,7 +765,18 @@ export const App: React.FC = () => {
           episode: item.episode,
           airingAt: Math.floor(item.createdAt / 1000),
         }),
-      });
+      };
+      const current = detailSourceRef.current;
+      if (current && !isSameDetailSource(current, nextSource)) {
+        pushNavEntry({
+          kind: 'related',
+          tab: currentTabRef.current,
+          detailSource: current,
+          sourceAnimeTitle: getDetailSourceTitle(current),
+        });
+      }
+      setInitialDownloadEpisode(item.episode);
+      updateDetailSource(nextSource);
       return;
     }
 
@@ -554,13 +784,22 @@ export const App: React.FC = () => {
       exitPlayerIfOpen();
       const localFolder = findMatchingFolder();
       if (localFolder) {
+        const nextSource: DetailSource = { kind: 'local', folder: localFolder };
+        const current = detailSourceRef.current;
+        if (current && !isSameDetailSource(current, nextSource)) {
+          pushNavEntry({
+            kind: 'related',
+            tab: currentTabRef.current,
+            detailSource: current,
+            sourceAnimeTitle: getDetailSourceTitle(current),
+          });
+        }
         setInitialDownloadEpisode(null);
-        setDetailSource({ kind: 'local', folder: localFolder });
+        updateDetailSource(nextSource);
         return;
       }
       if (item.anilistId) {
-        setInitialDownloadEpisode(null);
-        setDetailSource({
+        const nextSource: DetailSource = {
           kind: 'catalog',
           item: toRailItem({
             anilistId: item.anilistId,
@@ -570,13 +809,23 @@ export const App: React.FC = () => {
             episode: item.episode ?? 1,
             airingAt: Math.floor(item.createdAt / 1000),
           }),
-        });
+        };
+        const current = detailSourceRef.current;
+        if (current && !isSameDetailSource(current, nextSource)) {
+          pushNavEntry({
+            kind: 'related',
+            tab: currentTabRef.current,
+            detailSource: current,
+            sourceAnimeTitle: getDetailSourceTitle(current),
+          });
+        }
+        setInitialDownloadEpisode(null);
+        updateDetailSource(nextSource);
         return;
       }
-      setDetailSource(null);
-      setCurrentTab('downloads');
+      navigateToTabPreservingHistory('downloads');
     }
-  }, [exitPlayerIfOpen, handleOpenLibraryFilter, handleOpenSettings]);
+  }, [exitPlayerIfOpen, handleOpenLibraryFilter, handleOpenSettings, navigateToTabPreservingHistory, updateDetailSource, isSameDetailSource, pushNavEntry, getDetailSourceTitle]);
 
   const addNotification = useCallback((notification: Omit<AppNotification, 'id' | 'createdAt' | 'read'>) => {
     const item: AppNotification = {
@@ -687,8 +936,6 @@ export const App: React.FC = () => {
   visibleFoldersRef.current = visibleFolders;
   const followedAnimeRef = useRef(followedAnime);
   followedAnimeRef.current = followedAnime;
-  const detailSourceRef = useRef(detailSource);
-  detailSourceRef.current = detailSource;
   const autoDownloadRetriesRef = useRef(autoDownloadRetries);
   autoDownloadRetriesRef.current = autoDownloadRetries;
   const activeEpisodeQueueJobRef = useRef(activeEpisodeQueueJob);
@@ -1014,8 +1261,7 @@ export const App: React.FC = () => {
           onMarkRead: () => markNotificationRead(startedId),
           onAction: () => {
             exitPlayerIfOpen();
-            setDetailSource(null);
-            setCurrentTab('downloads');
+            navigateToTabPreservingHistory('downloads');
           },
         });
         prevProgressRef.current[job.infoHash] = job.progress ?? 0;
@@ -1051,8 +1297,7 @@ export const App: React.FC = () => {
             onMarkRead: () => markNotificationRead(errorId),
             onAction: () => {
               exitPlayerIfOpen();
-              setDetailSource(null);
-              setCurrentTab('downloads');
+              navigateToTabPreservingHistory('downloads');
             },
           });
         }
@@ -1660,8 +1905,7 @@ export const App: React.FC = () => {
                 onAction: () => {
                   exitPlayerIfOpen();
                   if (mergedLocal) setSelectedFolder(mergedLocal);
-                  setDetailSource(null);
-                  setCurrentTab('whisper');
+                  navigateToTabPreservingHistory('whisper');
                 },
               },
             );
@@ -1673,8 +1917,7 @@ export const App: React.FC = () => {
               actionLabel: 'Downloads',
               onAction: () => {
                 exitPlayerIfOpen();
-                setDetailSource(null);
-                setCurrentTab('downloads');
+                navigateToTabPreservingHistory('downloads');
               },
             });
           } else {
@@ -1684,8 +1927,7 @@ export const App: React.FC = () => {
               actionLabel: 'Downloads',
               onAction: () => {
                 exitPlayerIfOpen();
-                setDetailSource(null);
-                setCurrentTab('downloads');
+                navigateToTabPreservingHistory('downloads');
               },
             });
           }
@@ -2151,6 +2393,7 @@ export const App: React.FC = () => {
       );
       return;
     }
+    navbarDismissRef.current?.();
     const parentFolder = folders.find((f) => f.episodes.some((e) => e.filePath === episode.filePath));
     if (parentFolder) {
       setSelectedFolder(parentFolder);
@@ -2352,6 +2595,101 @@ export const App: React.FC = () => {
   const swipeDirRef = useRef(0);
   const swipeLastTsRef = useRef(0);
 
+  navigateBackRef.current = () => {
+    if (startupUpdate) {
+      setStartupUpdate(null);
+      return;
+    }
+    if (settingsOpen) {
+      if (settingsDismissRef.current?.()) return;
+      handleCloseSettings();
+      return;
+    }
+    if (trailerTarget && !activePlayerEpisode) {
+      setTrailerTarget(null);
+      return;
+    }
+    if (activePlayerEpisode) {
+      const isDrawerOpen = Boolean(
+        document.querySelector('.translate-x-0') ||
+        document.querySelector('[aria-label="Close Episodes Drawer"]')
+          ?.closest('.pointer-events-auto')
+      );
+      const isModalOpen = Boolean(
+        document.querySelector('.glass-dropdown') ||
+        document.querySelector('[role="dialog"]') ||
+        document.querySelector('[data-modal="true"]')
+      );
+      if (isDrawerOpen || isModalOpen) return;
+      void handleClosePlayer();
+      return;
+    }
+    if (completionPrompt) {
+      handleCompletionPromptKeep();
+      return;
+    }
+    if (navbarDismissRef.current?.()) {
+      return;
+    }
+    if (detailSource) {
+      if (detailDismissRef.current?.()) return;
+      if (document.querySelector('[data-select-menu-open="true"]')) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return;
+      }
+      if (
+        document.querySelector('[role="dialog"]') ||
+        document.querySelector('[data-modal="true"]') ||
+        document.querySelector('.glass-dropdown')
+      ) {
+        return;
+      }
+      handleCloseDetails();
+      return;
+    }
+
+    if (currentTab === 'discover' && discoverDismissRef.current?.()) {
+      return;
+    }
+    if (document.querySelector('[data-select-menu-open="true"]')) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      return;
+    }
+    if (
+      document.querySelector('[role="dialog"]') ||
+      document.querySelector('[data-modal="true"]') ||
+      document.querySelector('.glass-dropdown')
+    ) {
+      return;
+    }
+
+    let stack = navHistoryRef.current;
+    while (true) {
+      const { nextStack, restore } = popNavHistoryForTabBack(stack);
+      if (!restore) {
+        if (currentTab !== 'home') {
+          updateCurrentTab('home');
+        }
+        return;
+      }
+      stack = nextStack;
+      if (restore.detailSource) {
+        const resolved = resolveRestoredDetailSource(restore.detailSource);
+        if (!resolved) {
+          continue;
+        }
+        updateNavHistory(nextStack);
+        updateCurrentTab(restore.tab);
+        setInitialDownloadEpisode(null);
+        updateDetailSource(resolved);
+        return;
+      }
+      updateNavHistory(nextStack);
+      updateCurrentTab(restore.tab);
+      return;
+    }
+  };
+
   // This is a single-page app, so the native mouse Back button must never
   // traverse Chromium's document history (which also contains the startup
   // splash page). Handle Back as an app-level stack instead. The touchpad
@@ -2360,26 +2698,13 @@ export const App: React.FC = () => {
   // traversal lands back on this same document (popstate) and re-runs the
   // exact same app-level back action as the mouse Back button.
   useEffect(() => {
-    const navigateBack = () => {
-      if (activePlayerEpisode) {
-        handleClosePlayer();
-      } else if (settingsOpen) {
-        setSettingsOpen(false);
-      } else if (detailSource) {
-        setInitialDownloadEpisode(null);
-        setDetailSource(null);
-      } else if (currentTab !== 'home') {
-        setCurrentTab('home');
-      }
-    };
-
     const suppressMouseNavigation = (event: MouseEvent) => {
       if (event.button !== 3 && event.button !== 4) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       // Run on mouse-down because preventing its default action can suppress
       // the later auxclick event in Chromium.
-      if (event.type === 'mousedown' && event.button === 3) navigateBack();
+      if (event.type === 'mousedown' && event.button === 3) navigateBackRef.current();
     };
 
     // Horizontal swipe-back from raw wheel deltas. Only counts when the wheel
@@ -2415,6 +2740,11 @@ export const App: React.FC = () => {
         swipeAccumRef.current = 0;
         return;
       }
+      const targetEl = event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
+      if (targetEl?.closest('[data-notifications-drawer="true"], [role="dialog"], [data-modal="true"], [data-select-menu-open="true"], .glass-dropdown')) {
+        swipeAccumRef.current = 0;
+        return;
+      }
       const now = Date.now();
       // Cooldown so momentum/inertia events can't immediately re-trigger.
       if (now - swipeLastTsRef.current < 1200) {
@@ -2442,7 +2772,7 @@ export const App: React.FC = () => {
         swipeAccumRef.current = 0;
         swipeDirRef.current = 0;
         swipeLastTsRef.current = now;
-        navigateBack();
+        navigateBackRef.current();
       }
     };
 
@@ -2455,7 +2785,7 @@ export const App: React.FC = () => {
       } catch {}
     };
     const handlePopState = () => {
-      navigateBack();
+      navigateBackRef.current();
       pushGuardEntry();
     };
 
@@ -2477,7 +2807,7 @@ export const App: React.FC = () => {
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('wheel', handleHorizontalSwipe);
     };
-  }, [detailSource, currentTab, activePlayerEpisode, settingsOpen, handleClosePlayer]);
+  }, []);
 
   const p2pIndicator = useMemo(() => {
     if (!p2pState?.enabled) {
@@ -2555,6 +2885,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     setManualPickRequest((prev) => (prev && prev.anilistId === activeDetailAnilistId ? prev : null));
   }, [activeDetailAnilistId]);
+  const discoverBackTargetLabel = useMemo(
+    () => getDiscoverBackTargetLabel(navHistory, currentTab),
+    [navHistory, currentTab],
+  );
+  const handleDiscoverNavigateBack = useCallback(() => {
+    navigateBackRef.current();
+  }, []);
 
   return (
     <ToastProvider>
@@ -2590,6 +2927,7 @@ export const App: React.FC = () => {
             isWhisperActive={isWhisperActive}
             downloadsActive={!!p2pState?.enabled && p2pState.jobs.some((j) => j.status === 'downloading' || j.status === 'connecting' || j.status === 'queued')}
             p2pIndicator={p2pIndicator}
+            dismissRef={navbarDismissRef}
           />
         </>
       )}
@@ -2667,7 +3005,7 @@ export const App: React.FC = () => {
         </div>}
 
         {/* Discover tab: genre-based catalog page with full-library search kept in the navbar. */}
-        {(visitedTabs.has('discover') || currentTab === 'discover') && <div data-hover-portal-root="true" className={`relative h-full overflow-y-auto scroll-composited tab-scroll-symmetric pt-[72px] ${currentTab === 'discover' ? 'block' : 'hidden'}`} onScroll={markScrolling}>
+        {(visitedTabs.has('discover') || currentTab === 'discover') && <div ref={discoverScrollRef} data-hover-portal-root="true" className={`relative h-full overflow-y-auto scroll-composited tab-scroll-symmetric pt-[72px] ${currentTab === 'discover' ? 'block' : 'hidden'}`} onScroll={markScrolling}>
           <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-zinc-500">Loading Discover…</div>}>
             <DiscoverView
               folders={visibleFolders}
@@ -2678,8 +3016,15 @@ export const App: React.FC = () => {
               onClearInitialMode={handleClearDiscoverMode}
               initialGenre={discoverInitialGenre}
               onClearInitialGenre={handleClearDiscoverGenre}
+              initialStudio={discoverInitialStudio}
+              onClearInitialStudio={handleClearDiscoverStudio}
+              initialSeason={discoverInitialSeason}
+              onClearInitialSeason={handleClearDiscoverSeason}
               onSelectItem={handleSelectCatalogItem}
               onWatchTrailer={handleWatchTrailer}
+              dismissRef={discoverDismissRef}
+              backTargetLabel={discoverBackTargetLabel}
+              onNavigateBack={handleDiscoverNavigateBack}
             />
           </Suspense>
         </div>}
@@ -2715,9 +3060,9 @@ export const App: React.FC = () => {
                     averageScore: folder.averageScore ?? null,
                     episodesCount: folder.totalEpisodes || null,
                   };
-                  setDetailSource({ kind: 'catalog', item });
+                  updateDetailSource({ kind: 'catalog', item });
                 } else {
-                  setDetailSource({ kind: 'local', folder });
+                  updateDetailSource({ kind: 'local', folder });
                 }
               }}
             />
@@ -2748,7 +3093,7 @@ export const App: React.FC = () => {
                 const matched = visibleFolders.find((f) => norm(f.folderPath) === norm(folderPath));
                 if (matched) {
                   setInitialDownloadEpisode(null);
-                  setDetailSource({ kind: 'local', folder: matched });
+                  updateDetailSource({ kind: 'local', folder: matched });
                 } else if (anilistId) {
                   handleNotificationAction({
                     id: `dl-open-${anilistId}`,
@@ -2796,6 +3141,8 @@ export const App: React.FC = () => {
           initialDownloadEpisode={initialDownloadEpisode}
           settings={settings}
           onSelectGenre={handleSelectGenre}
+          onSelectStudio={handleSelectStudio}
+          onSelectSeason={handleSelectSeason}
           p2pState={p2pState}
           isFollowing={followedAnime.some((item) => item.anilistId === (detailSource.kind === 'catalog' ? detailSource.item.anilistId : detailSource.folder.anilistId))}
           followEntry={activeDetailFollowEntry}
@@ -2823,9 +3170,10 @@ export const App: React.FC = () => {
           onUserEntryChange={handleUserEntryChange}
           onUserEntryRemove={handleUserEntryRemove}
           onOpenWhisper={handleOpenWhisperFolder}
-          onOpenDownloads={() => handleSelectTab('downloads')}
+          onOpenDownloads={handleOpenDownloadsFromDetail}
           onOpenSettings={handleOpenSettings}
           onWatchTrailer={handleWatchTrailer}
+          dismissRef={detailDismissRef}
         />
         </Suspense>
       )}
@@ -2883,6 +3231,7 @@ export const App: React.FC = () => {
         settings={settings}
         onSave={handleSaveSettings}
         initialTab={settingsInitialTab}
+        dismissRef={settingsDismissRef}
       /></Suspense>}
 
       {/* Startup Update Prompt */}

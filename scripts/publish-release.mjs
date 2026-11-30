@@ -38,15 +38,15 @@ if (!token) {
   process.exit(1);
 }
 
-const RELEASE_BODY = `## Kaiko ${VERSION} — Startup Reliability, Dub + CC Badges, Smooth Loading Animations & Franchise Fix
+const RELEASE_BODY = `## Kaiko ${VERSION} — Studio & Season Discovery, Navigation History Stack & Multi-Version What's New
 
 ### What's New & Fixed
-- **Startup Reliability Fixes:** Resolved cold-start stalls where the Home Weekly Radar schedule, UpNext clearlogo, or synopsis could fail to load until restart, prevented cold-start AniList request storms, and improved IPC readiness & fallback retries.
-- **Hover Preview First-Click & Bottom Actions:** Fixed missed first-click card opens during hover preview animations and moved the Quick Actions Bar to the bottom of preview cards so clicking a card center opens cleanly.
-- **Unified \`Dub + CC\` / \`Dub + Sub\` Badge System:** Eliminated duplicate audio/subtitle badges into one crisp indicator (\`Dub + AI Sub\`, \`Dub + CC\`, \`Dub + Sub\`, \`Dub\`, \`AI Sub\`, \`CC\`, \`Sub\`), distinguishing dub-synced CC/SDH captions from standard Japanese-translated subs.
-- **Smooth Image Fade-In & Shimmer Loading States:** Added smooth \`FadeImage\` opacity transitions across Home, Discover, Library, Schedule, Overview, and Navbar, plus shimmer skeletons and reveal animations for unloaded metadata, episode grids, and related cards.
-- **Anime Overview & Related Graph Fixes:** Fixed orphan second-row wrapping on the copy-title button, fixed duplicate episode range pills for 21–40 episode shows, and cleaned up Related franchise traversal (\`v3\` cache, strict franchise relations, \`MUSIC\` exclusion).
-- **Clean Release Assets & Repo Structure:** Moved regression tests under \`tests/\`, removed obsolete milestone tests/launchers, and removed the redundant duplicate \`.exe\` installer from GitHub Releases.
+- **Studio Discovery & Filtering:** Anime Overview now shows animation studio pills (right between score and season/year). Clicking any studio jumps straight to Discover with its catalog, and Discover includes a new searchable **Studio** filter with popular studio presets and full support for combining Format, Status, Genre, Score, and Age Rating filters.
+- **Clickable Season & Year Pill:** Overview now displays the full release season and year (e.g. \`Fall 2026\`) and clicking it opens Discover directly to that season.
+- **Streamlined Discover Filters:** Removed the redundant \`Seasonal / Trending / Popular / For you\` mode bar—\`Filter by season\` (\`One season\` / \`All seasons\`) and \`Sort by\` (including \`For you (Recommended)\`) now work seamlessly together in one place.
+- **Smart Back Navigation & \`← Back to <Title>\`:** Mouse Back, Windows touchpad horizontal swipe, \`Alt+Left\`, and a new \`← Back to <Title>\` pill in Discover now follow a proper navigation history stack across Overview → Studio/Season/Genre → Discover and Related anime chains, with strict top-down dismissal across Settings, Notifications, Trailer, Player, and dropdowns.
+- **Multi-Version "What's New":** Upgrading across multiple versions now shows release notes for every intermediate release between your installed version and the new release instead of only the latest hotfix.
+- **Hover Preview & P2P Polish:** Fixed the 1px subpixel seam at the bottom of hover preview banners during open animations and exposed completed batch torrent episodes progressively in playback order.
 
 ---
 ### Assets included

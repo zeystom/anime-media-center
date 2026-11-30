@@ -63,6 +63,7 @@ interface NavbarProps {
   onMarkAllNotificationsRead: () => void;
   onClearNotifications: () => void;
   onNotificationAction: (item: AppNotification) => void;
+  dismissRef?: React.MutableRefObject<(() => boolean) | null>;
 }
 
 const DISMISS_THRESHOLD_PX = 96;
@@ -335,6 +336,7 @@ const NavbarImpl: React.FC<NavbarProps> = ({
   onMarkAllNotificationsRead,
   onClearNotifications,
   onNotificationAction,
+  dismissRef,
 }) => {
   const [query, setQuery] = useState('');
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -345,6 +347,21 @@ const NavbarImpl: React.FC<NavbarProps> = ({
     setNotificationDrawerOpen(notificationsOpen);
     return () => setNotificationDrawerOpen(false);
   }, [notificationsOpen]);
+
+  useEffect(() => {
+    if (!dismissRef) return;
+    dismissRef.current = () => {
+      if (notificationsOpen || searchOpen) {
+        setNotificationsOpen(false);
+        setSearchOpen(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      dismissRef.current = null;
+    };
+  }, [dismissRef, notificationsOpen, searchOpen]);
 
   useEffect(() => {
     let timerId: number | null = null;
@@ -488,6 +505,8 @@ const NavbarImpl: React.FC<NavbarProps> = ({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
         setSearchOpen(false);
         setNotificationsOpen(false);
       }
@@ -714,7 +733,7 @@ const NavbarImpl: React.FC<NavbarProps> = ({
             {unreadCount > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-[#0F0B15]" />}
           </button>
           {notificationsOpen && (
-            <div className="glass-dropdown animate-pop-in absolute right-0 top-full z-[80] mt-3 w-[min(92vw,440px)] overflow-hidden rounded-2xl">
+            <div data-notifications-drawer="true" className="glass-dropdown animate-pop-in absolute right-0 top-full z-[80] mt-3 w-[min(92vw,440px)] overflow-hidden rounded-2xl">
               <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
                 <div>
                   <p className="text-[15px] font-bold text-white">Notifications</p>

@@ -886,7 +886,39 @@ await runTest('normalizeMedia handles null description and missing fields', asyn
   assert.strictEqual(item.posterUrl, null);
   assert.strictEqual(item.nextAiringEpisode, null);
   assert.deepStrictEqual(item.studios, []);
+  assert.deepStrictEqual(item.studioDetails, []);
   assert.deepStrictEqual(item.tags, []);
+});
+
+await runTest('normalizeMedia deduplicates studioDetails and falls back to allStudios animation studios', async () => {
+  const collab = catalog1.normalizeMedia(rawMedia(997, {
+    studios: {
+      nodes: [
+        { id: 858, name: 'WIT STUDIO', isAnimationStudio: true },
+        { id: 1835, name: 'CloverWorks', isAnimationStudio: true },
+        { id: 858, name: 'wit studio', isAnimationStudio: true },
+      ],
+    },
+  }));
+  assert.deepStrictEqual(collab.studios, ['WIT STUDIO', 'CloverWorks']);
+  assert.deepStrictEqual(collab.studioDetails, [
+    { id: 858, name: 'WIT STUDIO', isAnimationStudio: true },
+    { id: 1835, name: 'CloverWorks', isAnimationStudio: true },
+  ]);
+
+  const fallback = catalog1.normalizeMedia(rawMedia(996, {
+    studios: { nodes: [] },
+    allStudios: {
+      nodes: [
+        { id: 17, name: 'Aniplex', isAnimationStudio: false },
+        { id: 11, name: 'Madhouse', isAnimationStudio: true },
+      ],
+    },
+  }));
+  assert.deepStrictEqual(fallback.studios, ['Madhouse']);
+  assert.deepStrictEqual(fallback.studioDetails, [
+    { id: 11, name: 'Madhouse', isAnimationStudio: true },
+  ]);
 });
 
 await runTest('getCurrentAniListSeason follows AniList month conventions', async () => {
@@ -1308,6 +1340,166 @@ await runTest('getAiringWeekRange math (Monday 00:00 local, 7 days, offset)', as
       }
     }
     assert.ok(fs.existsSync(diskCacheFile('catalog_home_genre_picks_v2.json')), 'genre picks cache v2 file must be written');
+  });
+
+  await runTest('getDiscoverCatalog studio query filters adult titles, maps sort, and reuses cached studio batch across filters', async () => {
+    const studioCatalog = await freshCatalog();
+    resetDiskCache();
+    resetFetchCalls();
+    const prevFetchHandler = fetchHandler;
+    const seenSortVars = [];
+    const studioNodes = [
+      rawMedia(9101, {
+        title: { romaji: 'Frieren', english: 'Frieren: Beyond Journey\'s End', native: '葬送のフリーレン' },
+        format: 'TV',
+        genres: ['Adventure', 'Fantasy'],
+        averageScore: 91,
+        studios: { nodes: [{ id: 11, name: 'Madhouse', isAnimationStudio: true }] },
+      }),
+      rawMedia(9102, {
+        title: { romaji: 'Redline', english: 'Redline', native: 'REDLINE' },
+        format: 'MOVIE',
+        genres: ['Action', 'Sci-Fi'],
+        averageScore: 83,
+        studios: { nodes: [{ id: 11, name: 'Madhouse', isAnimationStudio: true }] },
+      }),
+      rawMedia(9103, {
+        title: { romaji: 'Adult Entry', english: 'Adult Entry', native: 'Adult' },
+        format: 'OVA',
+        isAdult: true,
+        genres: ['Hentai'],
+        averageScore: 70,
+        studios: { nodes: [{ id: 11, name: 'Madhouse', isAnimationStudio: true }] },
+      }),
+    ];
+
+    try {
+      fetchHandler = (_url, init) => {
+        const body = JSON.parse(init?.body || '{}');
+        const q = String(body.query || '');
+        const vars = body.variables || {};
+        if (q.includes('Studio(id: $studioId)')) {
+          seenSortVars.push(vars.sort);
+          return jsonResponse(200, {
+            data: {
+              Studio: {
+                id: vars.studioId,
+                name: 'Madhouse',
+                page0: { pageInfo: { hasNextPage: false }, nodes: studioNodes },
+                page1: { pageInfo: { hasNextPage: false }, nodes: [] },
+                page2: { pageInfo: { hasNextPage: false }, nodes: [] },
+                page3: { pageInfo: { hasNextPage: false }, nodes: [] },
+                media: { pageInfo: { hasNextPage: false }, nodes: studioNodes },
+              },
+            },
+          });
+        }
+        return jsonResponse(400, { errors: [{ message: 'unexpected query in studio test' }] });
+      };
+
+      // Unfiltered studio fetch
+      const allByStudio = await studioCatalog.getDiscoverCatalog({
+        mode: 'popular',
+        studioId: 11,
+        studioName: 'Madhouse',
+        sort: 'POPULARITY_DESC',
+        page: 1,
+      });
+      assert.deepStrictEqual(allByStudio.items.map((i) => i.anilistId), [9101, 9102], 'adult/hentai entry must be stripped');
+      assert.strictEqual(anilistCalls().length, 1);
+
+      // With extra filters + SEARCH_MATCH sort -> maps sort to POPULARITY_DESC and caches batch across subsequent filter changes
+      const moviesOnly = await studioCatalog.getDiscoverCatalog({
+        mode: 'search',
+        studioId: 11,
+        studioName: 'Madhouse',
+        format: 'MOVIE',
+        sort: 'SEARCH_MATCH',
+        page: 1,
+      });
+      assert.deepStrictEqual(moviesOnly.items.map((i) => i.anilistId), [9102]);
+      assert.deepStrictEqual(seenSortVars[1], ['POPULARITY_DESC'], 'SEARCH_MATCH must map to POPULARITY_DESC for Studio.media');
+      assert.strictEqual(anilistCalls().length, 2);
+
+      const fantasyHighScore = await studioCatalog.getDiscoverCatalog({
+        mode: 'popular',
+        studioId: 11,
+        studioName: 'Madhouse',
+        genres: ['Fantasy'],
+        minScore: 90,
+        page: 1,
+      });
+      assert.deepStrictEqual(fantasyHighScore.items.map((i) => i.anilistId), [9101]);
+      assert.strictEqual(anilistCalls().length, 2, 'changing extra studio filters must reuse cached studio batch');
+
+      const searchInsideStudio = await studioCatalog.getDiscoverCatalog({
+        mode: 'search',
+        studioId: 11,
+        studioName: 'Madhouse',
+        search: 'redline',
+        sort: 'SEARCH_MATCH',
+        page: 1,
+      });
+      assert.deepStrictEqual(searchInsideStudio.items.map((i) => i.anilistId), [9102]);
+      assert.strictEqual(anilistCalls().length, 2, 'searching inside cached studio batch must not issue extra API calls');
+    } finally {
+      fetchHandler = prevFetchHandler;
+    }
+  });
+
+  await runTest('searchStudios prioritizes animation studios, falls back when unflagged, and caches results', async () => {
+    const studioCatalog = await freshCatalog();
+    resetDiskCache();
+    resetFetchCalls();
+    const prevFetchHandler = fetchHandler;
+
+    try {
+      assert.deepStrictEqual(await studioCatalog.searchStudios('   '), []);
+      assert.strictEqual(anilistCalls().length, 0);
+
+      fetchHandler = (_url, init) => {
+        const body = JSON.parse(init?.body || '{}');
+        const vars = body.variables || {};
+        if (String(body.query || '').includes('studios(search: $search')) {
+          if (vars.search === 'map') {
+            return jsonResponse(200, {
+              data: {
+                Page: {
+                  studios: [
+                    { id: 10, name: 'MAPPA Music', isAnimationStudio: false },
+                    { id: 569, name: 'MAPPA', isAnimationStudio: true },
+                  ],
+                },
+              },
+            });
+          }
+          return jsonResponse(200, {
+            data: {
+              Page: {
+                studios: [
+                  { id: 901, name: 'Unflagged Studio', isAnimationStudio: false },
+                ],
+              },
+            },
+          });
+        }
+        return jsonResponse(400, { errors: [{ message: 'unexpected query in searchStudios test' }] });
+      };
+
+      const prioritized = await studioCatalog.searchStudios('map');
+      assert.deepStrictEqual(prioritized, [{ id: 569, name: 'MAPPA', isAnimationStudio: true }]);
+      assert.strictEqual(anilistCalls().length, 1);
+
+      const cached = await studioCatalog.searchStudios('  MAP  ');
+      assert.deepStrictEqual(cached, [{ id: 569, name: 'MAPPA', isAnimationStudio: true }]);
+      assert.strictEqual(anilistCalls().length, 1, 'repeated studio search must hit cache');
+
+      const fallback = await studioCatalog.searchStudios('unflagged');
+      assert.deepStrictEqual(fallback, [{ id: 901, name: 'Unflagged Studio', isAnimationStudio: false }]);
+      assert.strictEqual(anilistCalls().length, 2);
+    } finally {
+      fetchHandler = prevFetchHandler;
+    }
   });
 }
 
