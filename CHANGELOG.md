@@ -1,5 +1,9 @@
 # Changelog
 
+## 8.0.1 — Discover Default Season Timing Fix
+
+- **Discover Default Season Opening (`DiscoverView.tsx`):** Fixed Discover opening on the next upcoming season prematurely (e.g., showing `Winter 2027` in December before any episodes have aired). Discover now aligns default season selection with actual Japanese broadcast premiere timing by keeping December in `Fall` and shifting each season's default switch to the 5th of `January`, `April`, `July`, and `October` (`DISCOVER_SEASON_DELAY_DAYS = 4`), when the earliest new-season episodes begin airing.
+
 ## 8.0.0 — Studio & Season Discovery, Navigation History Stack, Multi-Version What's New & Streamlined Discover
 
 - **Studio Chips & Studio Filtering (`anilist.ts`, `catalog.ts`, `AnimeDetailView.tsx`, `DiscoverView.tsx`, `App.tsx`):** Added animation studio badges in Anime Overview (between rating and season/year) with one-click navigation into Discover to browse a studio's full catalog, plus a searchable single-select **Studio Picker** in Discover with popular studio presets, animation-studio prioritization, `isAdult`/Hentai filtering, and cached local filtering across Format, Status, Genres, Score, and Age Rating.

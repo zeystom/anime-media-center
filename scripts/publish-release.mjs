@@ -38,15 +38,10 @@ if (!token) {
   process.exit(1);
 }
 
-const RELEASE_BODY = `## Kaiko ${VERSION} — Studio & Season Discovery, Navigation History Stack & Multi-Version What's New
+const RELEASE_BODY = `## Kaiko ${VERSION} — Discover Default Season Timing Fix
 
-### What's New & Fixed
-- **Studio Discovery & Filtering:** Anime Overview now shows animation studio pills (right between score and season/year). Clicking any studio jumps straight to Discover with its catalog, and Discover includes a new searchable **Studio** filter with popular studio presets and full support for combining Format, Status, Genre, Score, and Age Rating filters.
-- **Clickable Season & Year Pill:** Overview now displays the full release season and year (e.g. \`Fall 2026\`) and clicking it opens Discover directly to that season.
-- **Streamlined Discover Filters:** Removed the redundant \`Seasonal / Trending / Popular / For you\` mode bar—\`Filter by season\` (\`One season\` / \`All seasons\`) and \`Sort by\` (including \`For you (Recommended)\`) now work seamlessly together in one place.
-- **Smart Back Navigation & \`← Back to <Title>\`:** Mouse Back, Windows touchpad horizontal swipe, \`Alt+Left\`, and a new \`← Back to <Title>\` pill in Discover now follow a proper navigation history stack across Overview → Studio/Season/Genre → Discover and Related anime chains, with strict top-down dismissal across Settings, Notifications, Trailer, Player, and dropdowns.
-- **Multi-Version "What's New":** Upgrading across multiple versions now shows release notes for every intermediate release between your installed version and the new release instead of only the latest hotfix.
-- **Hover Preview & P2P Polish:** Fixed the 1px subpixel seam at the bottom of hover preview banners during open animations and exposed completed batch torrent episodes progressively in playback order.
+### What's Fixed
+- **Discover Default Season Timing:** Fixed Discover opening prematurely on an unreleased upcoming season (such as showing \`Winter 2027\` on December 1 before any episodes have aired). Default season selection in Discover now keeps December in \`Fall\` and switches to the new season on the **5th** of \`January\`, \`April\`, \`July\`, and \`October\`, matching when the earliest new-season anime premieres begin airing in Japan.
 
 ---
 ### Assets included
@@ -54,7 +49,6 @@ const RELEASE_BODY = `## Kaiko ${VERSION} — Studio & Season Discovery, Navigat
 - \`Kaiko-Setup-${VERSION}.exe.blockmap\` — Blockmap metadata for differential auto-updates
 - \`latest.yml\` — Auto-update metadata for Kaiko
 `;
-
 const ASSETS = [
   { name: `Kaiko-Setup-${VERSION}.exe`, file: `dist-build/Kaiko-Setup-${VERSION}.exe`, type: 'application/octet-stream' },
   { name: `Kaiko-Setup-${VERSION}.exe.blockmap`, file: `dist-build/Kaiko-Setup-${VERSION}.exe.blockmap`, type: 'application/octet-stream' },

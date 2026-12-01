@@ -201,11 +201,16 @@ const SORTS: Array<{ value: DiscoverSort; label: string }> = [
   { value: 'SEARCH_MATCH', label: 'Best match' },
 ]
 
+// Earliest premieres of a new anime season in Japan typically begin airing
+// around the 5th of Jan/Apr/Jul/Oct (especially in Winter after the Jan 1-3
+// New Year holidays), so Discover opens on the previous season until then.
+const DISCOVER_SEASON_DELAY_DAYS = 4
+
 function getCurrentSeason(): { season: DiscoverSeason; year: number } {
   const now = new Date()
-  const month = now.getMonth()
-  const year = now.getFullYear()
-  if (month === 11) return { season: 'WINTER', year: year + 1 }
+  const shifted = new Date(now.getFullYear(), now.getMonth(), now.getDate() - DISCOVER_SEASON_DELAY_DAYS)
+  const month = shifted.getMonth()
+  const year = shifted.getFullYear()
   if (month < 3) return { season: 'WINTER', year }
   if (month < 6) return { season: 'SPRING', year }
   if (month < 9) return { season: 'SUMMER', year }
