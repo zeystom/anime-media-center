@@ -99,7 +99,7 @@ export const EpisodeCard: React.FC<EpisodeCardProps> = ({ episode, progress, onP
               loading="lazy"
             />
             {episode.episodeNumber && (
-              <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-black/75 backdrop-blur-sm text-zinc-300 border border-white/10">
+              <span className="absolute bottom-2 right-2 inline-flex h-[18px] items-center justify-center px-1.5 rounded text-[10px] font-bold leading-none tabular-nums bg-black/75 backdrop-blur-sm text-zinc-300 border border-white/10">
                 {episode.episodeNumber}
               </span>
             )}
@@ -170,7 +170,7 @@ export const EpisodeCard: React.FC<EpisodeCardProps> = ({ episode, progress, onP
             {subBadge ? (
               <span
                 title={subBadge.tooltip}
-                className={`inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                className={`inline-flex h-5 items-center justify-center gap-1 pl-1.5 pr-2 rounded text-[10px] font-semibold leading-none border [&_svg]:shrink-0 ${
                   subBadge.tone === 'ai'
                     ? 'bg-indigo-500/25 text-indigo-300 border-indigo-500/40'
                     : subBadge.tone === 'cc'
@@ -192,7 +192,7 @@ export const EpisodeCard: React.FC<EpisodeCardProps> = ({ episode, progress, onP
             ) : (
               <span
                 title="No English Subtitles found"
-                className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-zinc-800/90 text-zinc-400 border border-zinc-700/60"
+                className="inline-flex h-5 items-center justify-center gap-1 pl-1.5 pr-2 rounded text-[10px] font-semibold leading-none bg-zinc-800/90 text-zinc-400 border border-zinc-700/60 [&_svg]:shrink-0"
               >
                 <Subtitles className="w-3 h-3 text-zinc-500" />
                 <span>No Sub</span>

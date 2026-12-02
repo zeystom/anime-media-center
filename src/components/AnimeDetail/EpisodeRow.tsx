@@ -212,8 +212,8 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
       {isFeatureFilm ? (
         <div className="flex flex-col justify-center p-5 sm:p-8 lg:p-10">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.16em]" style={{ color: 'var(--anime-accent)', borderColor: 'var(--anime-accent-soft)', backgroundColor: 'var(--anime-accent-soft)' }}>Feature film</span>
-            <span className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold ${downloaded ? 'border-emerald-300/20 bg-emerald-300/10 text-emerald-200' : downloadActive ? 'border-rose-300/20 bg-rose-300/10 text-rose-200' : 'border-white/10 bg-black/20 text-zinc-400'}`}>
+            <span className="inline-flex h-6 items-center justify-center rounded-full border px-2.5 text-[10px] font-bold uppercase leading-none tracking-[0.06em]" style={{ color: 'var(--anime-accent)', borderColor: 'var(--anime-accent-soft)', backgroundColor: 'var(--anime-accent-soft)' }}>Feature film</span>
+            <span className={`inline-flex h-6 items-center justify-center rounded-full border px-2.5 text-[10px] font-semibold leading-none ${downloaded ? 'border-emerald-300/20 bg-emerald-300/10 text-emerald-200' : downloadActive ? 'border-rose-300/20 bg-rose-300/10 text-rose-200' : 'border-white/10 bg-black/20 text-zinc-400'}`}>
               {watched ? 'Watched' : downloaded ? 'Ready to watch' : downloadActive ? 'Downloading' : unaired ? 'Not yet released' : remoteOnly ? 'Not downloaded' : 'Available'}
             </span>
           </div>

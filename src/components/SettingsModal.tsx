@@ -27,6 +27,7 @@ import {
   Subtitles,
   Volume2,
   Bell,
+  Terminal,
 } from 'lucide-react';
 import { AppSettings, type DefaultSubtitleType, type DefaultTopSubMode } from '../types';
 import type { P2pState, RssProvider, UpdaterState, UpdateInfoPayload, FolderDiskSpace } from '../types';
@@ -37,6 +38,7 @@ import { DiskSpaceRing } from './common/DiskSpaceRing';
 import { enableDeveloperMode, useDeveloperMode } from '../utils/devMode';
 import { P2pConsentModal } from './P2P/P2pConsentModal';
 import { UpdatePromptModal } from './UpdatePromptModal';
+import { DeveloperToolsTab, type DevDiagnosticsSummary } from './DeveloperToolsTab';
 import { extractDriveLabelFromPath, formatDiskSize, formatFileSize, getDiskHealthStyle, getFolderDisplayName } from '../utils/format';
 import { getTorrentLanguageLabel, TORRENT_LANGUAGES, type TorrentLanguageCode } from '../lib/releaseParser/releaseClassification';
 
@@ -92,6 +94,9 @@ interface SettingsModalProps {
   onSave: (newSettings: Partial<AppSettings>) => void;
   initialTab?: SettingsTabId;
   dismissRef?: React.MutableRefObject<(() => boolean) | null>;
+  onPreviewHome?: () => void;
+  onTriggerDevCompletionPrompt?: () => void;
+  devDiagnosticsSummary?: DevDiagnosticsSummary;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -101,6 +106,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSave,
   initialTab,
   dismissRef,
+  onPreviewHome,
+  onTriggerDevCompletionPrompt,
+  devDiagnosticsSummary,
 }) => {
   const [ffmpegPath, setFfmpegPath] = useState(settings.ffmpegPath);
   const [whisperPath, setWhisperPath] = useState(settings.whisperPath);
@@ -261,6 +269,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [updaterDisplayPercent, setUpdaterDisplayPercent] = useState<number>(0);
   const [manualUpdateModalOpen, setManualUpdateModalOpen] = useState<boolean>(false);
   const [manualUpdateInfo, setManualUpdateInfo] = useState<UpdateInfoPayload | null>(null);
+  const [devP2pPreviewOpen, setDevP2pPreviewOpen] = useState<boolean>(false);
+  const [devUpdatePreviewOpen, setDevUpdatePreviewOpen] = useState<boolean>(false);
 
   const updaterProgressPhaseRef = useRef<string | null>(null);
   useEffect(() => {
@@ -495,6 +505,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // 2s window each). Session-only — see src/utils/devMode.ts. Deliberately
   // invisible: the label keeps no hover/cursor/tooltip affordances.
   const developerMode = useDeveloperMode();
+  useEffect(() => {
+    if (!developerMode && activeTab === 'developer') {
+      setActiveTab('general');
+      setDevP2pPreviewOpen(false);
+      setDevUpdatePreviewOpen(false);
+    }
+  }, [developerMode, activeTab]);
   const versionTapsRef = useRef({ count: 0, lastAt: 0 });
   const handleVersionTap = () => {
     const now = Date.now();
@@ -504,8 +521,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (taps.count < 5) return;
     taps.count = 0;
     if (enableDeveloperMode()) {
-      showGlobalToast('You are now a developer', 'success');
+      setActiveTab('developer');
+      showGlobalToast('Developer mode enabled — Developer tab unlocked', 'success');
     } else if (developerMode) {
+      setActiveTab('developer');
       showGlobalToast('Developer mode is already active', 'info');
     }
   };
@@ -624,8 +643,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setShowP2pConsent(false);
         return true;
       }
+      if (devP2pPreviewOpen) {
+        setDevP2pPreviewOpen(false);
+        return true;
+      }
       if (manualUpdateModalOpen) {
         setManualUpdateModalOpen(false);
+        return true;
+      }
+      if (devUpdatePreviewOpen) {
+        setDevUpdatePreviewOpen(false);
         return true;
       }
       handleCloseRef.current();
@@ -634,7 +661,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => {
       dismissRef.current = null;
     };
-  }, [dismissRef, isOpen, showP2pConsent, manualUpdateModalOpen]);
+  }, [dismissRef, isOpen, showP2pConsent, devP2pPreviewOpen, manualUpdateModalOpen, devUpdatePreviewOpen]);
 
   // Handle Escape key to close (the P2P consent modal handles its own Escape).
   // Yields to an open GlassSelect menu so one Escape press closes only the menu.
@@ -646,13 +673,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        if (showP2pConsent || manualUpdateModalOpen) return;
+        if (showP2pConsent || devP2pPreviewOpen || manualUpdateModalOpen || devUpdatePreviewOpen) return;
         handleClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isOpen, ffmpegPath, whisperPath, whisperModel, customModelPath, settings, onClose, showP2pConsent, manualUpdateModalOpen]);
+  }, [isOpen, ffmpegPath, whisperPath, whisperModel, customModelPath, settings, onClose, showP2pConsent, devP2pPreviewOpen, manualUpdateModalOpen, devUpdatePreviewOpen]);
 
   if (!isOpen) return null;
 
@@ -1372,6 +1399,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ? 'bg-rose-400 animate-pulse'
           : undefined,
     },
+    ...(developerMode
+      ? [
+          {
+            id: 'developer' as const,
+            label: 'Developer',
+            icon: <Terminal className="w-4 h-4" />,
+            dot: 'bg-amber-400',
+          },
+        ]
+      : []),
   ];
 
   return createPortal((
@@ -2979,6 +3016,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
               </div>
             )}
+
+            {activeTab === 'developer' && developerMode && (
+              <DeveloperToolsTab
+                appVersion={appVersion}
+                onPreviewHome={onPreviewHome}
+                onTriggerDevCompletionPrompt={onTriggerDevCompletionPrompt}
+                onTriggerDevUpdatePrompt={() => setDevUpdatePreviewOpen(true)}
+                onTriggerDevP2pConsent={() => setDevP2pPreviewOpen(true)}
+                onDisabledDeveloperMode={() => setActiveTab('general')}
+                diagnosticsSummary={devDiagnosticsSummary}
+              />
+            )}
           </div>
         </div>
 
@@ -3017,6 +3066,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           />
         )}
 
+        {devP2pPreviewOpen && (
+          <P2pConsentModal
+            onAccept={() => {
+              setDevP2pPreviewOpen(false);
+              showGlobalToast('Dev preview: P2P consent accepted (not persisted).', 'info');
+            }}
+            onCancel={() => setDevP2pPreviewOpen(false)}
+          />
+        )}
+
         {manualUpdateModalOpen && manualUpdateInfo && (
           <UpdatePromptModal
             isOpen={manualUpdateModalOpen}
@@ -3025,6 +3084,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             appVersion={appVersion}
             hideDontShowAgain={true}
             onUpdateSettings={onSave}
+          />
+        )}
+
+        {devUpdatePreviewOpen && (
+          <UpdatePromptModal
+            isOpen={devUpdatePreviewOpen}
+            onClose={() => setDevUpdatePreviewOpen(false)}
+            previewMode={true}
+            updateInfo={{
+              version: '99.0.0-preview',
+              releaseDate: new Date().toISOString(),
+              releaseNotes:
+                '## Highlights\n- **Trending Hero Carousel** when no Up Next item is available\n- **Developer QA Suite** unlocked via 5 taps on version\n\n### Fixes\n- Navbar glass blur syncs with active hero slides',
+              releaseHistory: [
+                {
+                  version: '99.0.0-preview',
+                  releaseDate: new Date().toISOString(),
+                  body: '## Highlights\n- **Trending Hero Carousel** when no Up Next item is available\n- **Developer QA Suite** unlocked via 5 taps on version',
+                },
+              ],
+              omittedReleasesCount: 0,
+            }}
+            appVersion={appVersion}
+            hideDontShowAgain={false}
           />
         )}
       </div>

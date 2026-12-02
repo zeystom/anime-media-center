@@ -1955,6 +1955,25 @@ export function saveCachedHeroBanner(anilistId: number, bannerUrl: string): void
   } catch {}
 }
 
+/** Clears persisted and in-memory hero banner & TVDB season backdrop caches. */
+export function clearCachedHeroBanners(): { clearedEntries: number } {
+  const existing = readCachedHeroBanners();
+  const clearedEntries = Object.keys(existing).length;
+  heroBannersDiskMemory = {};
+  heroBannersLoadedDir = storage.getMetadataCacheDir();
+  tvdbSeasonDiskMemory = null;
+  tvdbSeasonLoadedDir = null;
+  try {
+    const heroFile = heroBannersCachePath();
+    if (fs.existsSync(heroFile)) fs.unlinkSync(heroFile);
+  } catch {}
+  try {
+    const tvdbFile = tvdbSeasonCachePath();
+    if (fs.existsSync(tvdbFile)) fs.unlinkSync(tvdbFile);
+  } catch {}
+  return { clearedEntries };
+}
+
 const TVDB_SEASON_CACHE_FILE = 'tvdb_season_cache_v1.json';
 const TVDB_WEB_TIMEOUT_MS = 2800;
 const TVDB_SEASON_TTL_MS = 7 * 24 * 60 * 60 * 1000;

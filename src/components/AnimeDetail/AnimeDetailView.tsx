@@ -225,7 +225,7 @@ function torrentJobForEpisode(jobs: P2pState['jobs'], anilistId: number | null, 
 const MetaChip: React.FC<{ children: React.ReactNode; className?: string; title?: string }> = ({ children, className, title }) => (
   <span
     title={title}
-    className={`inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.10] bg-[#0e0914]/72 px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold tracking-[0.01em] text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${className || ''}`}
+    className={`kbadge inline-flex max-w-full border border-white/[0.10] bg-[#0e0914]/72 text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${className || ''}`}
   >
     {children}
   </span>
@@ -2226,7 +2226,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   type="button"
                   title={`Explore ${studio.name} anime in Discover`}
                   onClick={() => onSelectStudio?.(studio)}
-                  className="group/studio inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.10] bg-transparent px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold tracking-[0.01em] text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white"
+                  className="kbadge group/studio inline-flex max-w-full cursor-pointer border border-white/[0.10] bg-[#0e0914]/72 text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white"
                 >
                   <Building2 className="h-3 w-3 shrink-0 text-rose-300/85 transition-colors group-hover/studio:text-rose-200" />
                   <span className="max-w-[220px] truncate">{studio.name}</span>
@@ -2250,7 +2250,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       type="button"
                       title={`Explore ${releaseLabel} anime in Discover`}
                       onClick={() => onSelectSeason?.({ season: validSeason, year: hero.seasonYear! })}
-                      className="group/season inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.10] bg-transparent px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold tracking-[0.01em] text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white"
+                      className="kbadge group/season inline-flex max-w-full cursor-pointer border border-white/[0.10] bg-[#0e0914]/72 text-zinc-100/95 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.28)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white"
                     >
                       <span>{releaseLabel}</span>
                       <ArrowUpRight className="h-3 w-3 shrink-0 text-rose-300 opacity-60 transition-transform group-hover/season:translate-x-0.5 group-hover/season:-translate-y-0.5 group-hover/season:opacity-100" />
@@ -2443,7 +2443,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                           type="button"
                           title={`Explore ${genre} anime in Discover`}
                           onClick={() => onSelectGenre?.(genre)}
-                          className="group/genre inline-flex max-w-full items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0e0914]/75 px-3 py-1 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold text-zinc-100 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.25)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white cursor-pointer"
+                          className="group/genre inline-flex h-[26px] max-w-full items-center justify-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0e0914]/75 pl-3 pr-2.5 font-sans text-[11px] font-semibold leading-none text-zinc-100 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.25)] transition-all duration-150 hover:scale-[1.03] hover:border-rose-400/55 hover:bg-rose-500/20 hover:text-white cursor-pointer"
                           style={{ borderColor: `hsla(${themeHue}, 72%, 68%, .28)`, backgroundColor: `hsla(${themeHue}, 65%, 24%, .32)` }}
                         >
                           <span className="truncate">{genre}</span>
@@ -2489,7 +2489,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                                 }
                                 onSelectGenre?.(tag.name)
                               }}
-                              className="group/spoiler inline-flex max-w-full items-center gap-1.5 rounded-full border border-rose-400/22 bg-[#190e18]/78 px-2.5 py-0.5 font-['Space_Grotesk','Inter',sans-serif] text-[10.5px] font-medium text-zinc-200 backdrop-blur-md transition-all duration-150 hover:border-rose-400/50 hover:bg-rose-500/18 hover:text-white cursor-pointer"
+                              className={`group/spoiler inline-flex h-[22px] max-w-full items-center justify-center gap-1.5 rounded-full border border-rose-400/22 bg-[#190e18]/78 ${!isRevealed ? 'pl-2 pr-2.5' : 'px-2.5'} font-sans text-[10.5px] font-medium leading-none text-zinc-200 backdrop-blur-md transition-all duration-150 hover:border-rose-400/50 hover:bg-rose-500/18 hover:text-white cursor-pointer`}
                             >
                               {!isRevealed && (
                                 <EyeOff className="h-3 w-3 shrink-0 text-rose-300/75 transition-opacity duration-200 group-hover/spoiler:opacity-35" />
@@ -2512,7 +2512,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                             type="button"
                             title={tag.category ? `${tag.category} · Explore ${tag.name} in Discover` : `Explore ${tag.name} in Discover`}
                             onClick={() => onSelectGenre?.(tag.name)}
-                            className="group/tag inline-flex max-w-full items-center gap-1 rounded-full border border-white/[0.09] bg-[#120c1a]/70 px-2.5 py-0.5 font-['Space_Grotesk','Inter',sans-serif] text-[10.5px] font-medium text-zinc-300 backdrop-blur-md transition-all duration-150 hover:border-rose-400/45 hover:bg-rose-500/15 hover:text-white cursor-pointer"
+                            className="group/tag inline-flex h-[22px] max-w-full items-center justify-center gap-1 rounded-full border border-white/[0.09] bg-[#120c1a]/70 px-2.5 font-sans text-[10.5px] font-medium leading-none text-zinc-300 backdrop-blur-md transition-all duration-150 hover:border-rose-400/45 hover:bg-rose-500/15 hover:text-white cursor-pointer"
                           >
                             <span className="truncate">{tag.name}</span>
                           </button>
@@ -2522,7 +2522,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowAllTags((v) => !v)}
-                          className="inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 font-['Space_Grotesk','Inter',sans-serif] text-[10.5px] font-semibold text-zinc-400 backdrop-blur-md transition hover:border-white/20 hover:bg-white/[0.08] hover:text-zinc-100 cursor-pointer"
+                          className="inline-flex h-[22px] items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 font-sans text-[10.5px] font-semibold leading-none text-zinc-400 backdrop-blur-md transition hover:border-white/20 hover:bg-white/[0.08] hover:text-zinc-100 cursor-pointer"
                         >
                           {showAllTags ? 'Show less' : `+${hiddenCount} more`}
                         </button>
@@ -2868,7 +2868,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   onChange={(e) => setEpisodeSearchQuery(e.target.value)}
                   placeholder="Episode # or title…"
                   title="Filter by episode number or title (press Enter on a number to jump to its range)"
-                  className="h-8 w-48 rounded-xl border border-white/[0.09] bg-[#0e0914]/80 pl-8 pr-7 font-['Space_Grotesk','Inter',sans-serif] text-xs font-medium text-zinc-100 placeholder:text-zinc-500 outline-none backdrop-blur-md transition focus:border-rose-400/45 sm:w-56"
+                  className="h-8 w-48 rounded-xl border border-white/[0.09] bg-[#0e0914]/80 pl-8 pr-7 font-sans text-xs font-medium text-zinc-100 placeholder:text-zinc-500 outline-none backdrop-blur-md transition focus:border-rose-400/45 sm:w-56"
                 />
                 {episodeSearchQuery && (
                   <button
@@ -2913,7 +2913,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       key={`macro-${group.index}`}
                       type="button"
                       onClick={() => setEpisodePage(group.startPage)}
-                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold tabular-nums transition ${
+                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-sans text-[11px] font-semibold tabular-nums transition ${
                         isActiveGroup
                           ? 'border border-rose-400/35 bg-[linear-gradient(135deg,rgba(255,30,109,0.22)_0%,rgba(163,18,70,0.32)_100%)] text-white shadow-[0_2px_10px_rgba(255,30,109,0.18)]'
                           : 'border border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
@@ -2926,7 +2926,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               </div>
               <div className="h-px bg-white/[0.06]" />
               <div className="flex flex-wrap items-center gap-1">
-                <span className="px-2 font-['Space_Grotesk','Inter',sans-serif] text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-500 select-none">
+                <span className="px-2 font-sans text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-500 select-none">
                   EP
                 </span>
                 {activeSubRanges.map((range) => {
@@ -2937,7 +2937,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       type="button"
                       onClick={() => setEpisodePage(range.page)}
                       aria-current={isActive ? 'page' : undefined}
-                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold tabular-nums transition ${
+                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-sans text-xs font-semibold tabular-nums transition ${
                         isActive
                           ? 'border border-rose-400/40 bg-[linear-gradient(135deg,rgba(255,30,109,0.28)_0%,rgba(163,18,70,0.38)_100%)] text-white shadow-[0_2px_12px_rgba(255,30,109,0.22)]'
                           : 'border border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
@@ -2951,7 +2951,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setEpisodePage(episodePageCount)}
-                    className="ml-auto inline-flex h-7 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-[11px] font-semibold text-zinc-300 transition hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-white"
+                    className="ml-auto inline-flex h-7 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 font-sans text-[11px] font-semibold text-zinc-300 transition hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-white"
                   >
                     Latest →
                   </button>
@@ -2961,7 +2961,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
           ) : (
             <div className="mb-4 flex">
               <div className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0c0812]/82 p-1 shadow-lg shadow-black/20 backdrop-blur-md">
-                <span className="px-2 font-['Space_Grotesk','Inter',sans-serif] text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-500 select-none">
+                <span className="px-2 font-sans text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-500 select-none">
                   EP
                 </span>
                 {episodeRanges.map((range) => {
@@ -2972,7 +2972,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       type="button"
                       onClick={() => setEpisodePage(range.page)}
                       aria-current={isActive ? 'page' : undefined}
-                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold tabular-nums transition ${
+                      className={`inline-flex h-7 items-center rounded-lg px-2.5 font-sans text-xs font-semibold tabular-nums transition ${
                         isActive
                           ? 'border border-rose-400/40 bg-[linear-gradient(135deg,rgba(255,30,109,0.28)_0%,rgba(163,18,70,0.38)_100%)] text-white shadow-[0_2px_12px_rgba(255,30,109,0.22)]'
                           : 'border border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
@@ -3100,7 +3100,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       onClick={() => goToPage(safeEpisodePage - 1)}
                       disabled={!prevRange}
                       title={prevRange ? `Previous episodes (${prevRange.label})` : 'At first episodes'}
-                      className="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold text-zinc-300 tabular-nums transition hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                      className="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 font-sans text-xs font-semibold text-zinc-300 tabular-nums transition hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" />
                       <span>Prev</span>
@@ -3116,7 +3116,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                           type="button"
                           onClick={() => goToPage(range.page)}
                           aria-current={isActive ? 'page' : undefined}
-                          className={`inline-flex h-8 items-center justify-center rounded-xl px-3 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold tabular-nums transition ${
+                          className={`inline-flex h-8 items-center justify-center rounded-xl px-3 font-sans text-xs font-semibold tabular-nums transition ${
                             isActive
                               ? 'border border-rose-400/40 bg-[linear-gradient(135deg,rgba(255,30,109,0.28)_0%,rgba(163,18,70,0.38)_100%)] text-white shadow-[0_2px_12px_rgba(255,30,109,0.22)]'
                               : 'border border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
@@ -3134,7 +3134,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                       onClick={() => goToPage(safeEpisodePage + 1)}
                       disabled={!nextRange}
                       title={nextRange ? `Next episodes (${nextRange.label})` : 'At latest episodes'}
-                      className="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 font-['Space_Grotesk','Inter',sans-serif] text-xs font-semibold text-zinc-300 tabular-nums transition hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                      className="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 font-sans text-xs font-semibold text-zinc-300 tabular-nums transition hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                     >
                       <span>Next</span>
                       <ChevronRight className="h-3.5 w-3.5" />

@@ -468,7 +468,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <h2 className="text-sm font-extrabold uppercase tracking-wider text-zinc-200">Downloaded titles</h2>
-            <span className="rounded-full border border-rose-400/25 bg-rose-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-rose-200">
+            <span className="inline-flex h-5 items-center justify-center rounded-full border border-rose-400/25 bg-rose-500/15 px-2.5 font-mono text-xs font-bold leading-none tabular-nums text-rose-200">
               {sortedTitles.length}
             </span>
           </div>
@@ -536,10 +536,10 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       {displayTitle}
                     </p>
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      <span className="rounded-md border border-white/[0.07] bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-zinc-300">
+                      <span className="inline-flex h-5 items-center justify-center rounded-md border border-white/[0.07] bg-white/[0.04] px-2 text-[11px] font-medium leading-none text-zinc-300">
                         {title.episodeCount} video {title.episodeCount === 1 ? 'file' : 'files'}
                       </span>
-                      <span className="rounded-md border border-rose-500/20 bg-rose-500/10 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-200">
+                      <span className="inline-flex h-5 items-center justify-center rounded-md border border-rose-500/20 bg-rose-500/10 px-2 font-mono text-[11px] font-bold leading-none tabular-nums text-rose-200">
                         {formatFileSize(title.totalBytes)}
                       </span>
                     </div>
@@ -575,7 +575,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <h2 className="text-sm font-extrabold uppercase tracking-wider text-zinc-200">Queue</h2>
-            <span className="rounded-full border border-violet-400/25 bg-violet-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-violet-200">
+            <span className="inline-flex h-5 items-center justify-center rounded-full border border-violet-400/25 bg-violet-500/15 px-2.5 font-mono text-xs font-bold leading-none tabular-nums text-violet-200">
               {sortedJobs.length}
             </span>
           </div>

@@ -127,7 +127,15 @@ export default {
         },
       },
       fontFamily: {
-        sans: ['Space Grotesk', 'Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: [
+          'Space Grotesk Variable',
+          'Space Grotesk',
+          'Inter Variable',
+          'Inter',
+          'system-ui',
+          '-apple-system',
+          'sans-serif',
+        ],
       },
       boxShadow: {
         'glow-crimson': '0 8px 28px -4px rgba(255, 30, 109, 0.45)',

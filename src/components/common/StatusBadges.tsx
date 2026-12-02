@@ -9,7 +9,7 @@ export interface StatusBadgesProps {
   className?: string
 }
 
-const PILL_BASE = 'inline-flex items-center gap-1 rounded-full font-bold uppercase tracking-wide glass-pill'
+const PILL_BASE = 'inline-flex items-center justify-center gap-1 rounded-full font-bold uppercase leading-none tracking-[0.02em] glass-pill [&_svg]:shrink-0'
 const LEGACY_MEDIA_BADGES = new Set(['Sub', 'Dub Sub', 'Ext Sub', 'AI Sub', 'Dub'])
 
 /**
@@ -22,7 +22,9 @@ export const StatusBadges: React.FC<StatusBadgesProps> = ({ state, size = 'md', 
   if (!state) return null
 
   const isSm = size === 'sm'
-  const pillSize = isSm ? 'text-[9px] px-1 py-px' : 'text-[10px] px-1.5 py-[2px]'
+  const pillSize = isSm
+    ? 'h-[18px] text-[9px] px-1.5 has-[>svg:first-child]:pl-1'
+    : 'h-5 text-[10px] px-2 has-[>svg:first-child]:pl-1.5'
   const iconCls = isSm ? 'w-2 h-2' : 'w-2.5 h-2.5'
 
   const pills: React.ReactNode[] = []

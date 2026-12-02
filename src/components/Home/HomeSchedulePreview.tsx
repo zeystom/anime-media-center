@@ -176,7 +176,7 @@ const HomeSchedulePreviewImpl: React.FC<HomeSchedulePreviewProps> = ({ followedA
                     {followedCount > 0 && (
                       <span
                         title={`${followedCount} followed anime airing on this day`}
-                        className="inline-flex items-center gap-0.5 rounded-full border border-rose-500/35 bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-rose-300 shadow-xs"
+                        className="inline-flex h-[18px] items-center justify-center gap-0.5 rounded-full border border-rose-500/35 bg-rose-500/20 pl-1 pr-1.5 text-[9px] font-extrabold leading-none tabular-nums text-rose-300 shadow-xs [&_svg]:shrink-0"
                       >
                         <Bell className="h-2.5 w-2.5 fill-current" />
                         <span>{followedCount}</span>

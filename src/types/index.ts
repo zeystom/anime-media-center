@@ -41,6 +41,18 @@ export interface FolderDiskSpace {
   totalBytes: number | null;
 }
 
+export interface DevRuntimeInfo {
+  appVersion: string;
+  electronVersion: string;
+  chromeVersion: string;
+  nodeVersion: string;
+  platform: string;
+  arch: string;
+  userDataPath: string;
+  metadataCacheDir: string;
+  isPackaged: boolean;
+}
+
 import type { CatalogItem, CatalogTrailer, CatalogRelatedTitle, CatalogUpdateEvent, AiringEntry, DiscoverCatalogPage, GenrePickRail, FranchiseSeasonEntry } from '../../electron/catalog';
 import type { HeroBannerSources, RemoteEpisodeInfo, RemoteEpisodesResult } from '../../electron/aniZip';
 import type { UserLibraryEntry, UserListStatus } from '../../electron/userLibrary';
@@ -267,6 +279,14 @@ export interface ElectronAPI {
   }>;
   onUpdaterStateChanged: (callback: (state: import('../../electron/types').UpdaterState) => void) => () => void;
   onStartupUpdateAvailable: (callback: (info: import('../../electron/types').UpdateInfoPayload) => void) => () => void;
+  // Developer Tools
+  devGetRuntimeInfo?: () => Promise<DevRuntimeInfo>;
+  devToggleDevTools?: () => Promise<boolean>;
+  devOpenPath?: (target: 'userData' | 'metadataCache') => Promise<{ success: boolean; path?: string; error?: string }>;
+  devClearHeroBannerCache?: () => Promise<{ clearedEntries: number }>;
+  devClearCatalogCache?: () => Promise<{ clearedFiles: number }>;
+  devTestOsNotification?: (params?: { delayMs?: number; title?: string; body?: string }) => Promise<{ supported: boolean; scheduled: boolean }>;
+  devTestTaskbarProgress?: (params: { mode: 'none' | 'normal' | 'indeterminate' | 'paused' | 'error'; progress?: number }) => Promise<boolean>;
 }
 
 declare global {

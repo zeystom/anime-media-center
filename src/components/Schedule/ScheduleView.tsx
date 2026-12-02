@@ -170,7 +170,7 @@ const ScheduleEntryRow: React.FC<{
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span
-            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+            className={`inline-flex h-[18px] items-center justify-center rounded px-1.5 text-[10px] font-bold leading-none tabular-nums ${
               isFollowed ? 'bg-rose-500/25 text-rose-200' : 'bg-zinc-800 text-zinc-300'
             }`}
           >
@@ -182,7 +182,7 @@ const ScheduleEntryRow: React.FC<{
           {isFollowed && (
             <span
               title="Followed series"
-              className="ml-auto inline-flex shrink-0 items-center gap-1 rounded border border-rose-500/30 bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300 shadow-xs"
+              className="ml-auto inline-flex h-[18px] shrink-0 items-center justify-center gap-1 rounded border border-rose-500/30 bg-rose-500/20 pl-1 pr-1.5 text-[9px] font-bold leading-none text-rose-300 shadow-xs [&_svg]:shrink-0"
             >
               <Bell className="h-2.5 w-2.5 fill-rose-300 text-rose-300" />
               <span>Followed</span>

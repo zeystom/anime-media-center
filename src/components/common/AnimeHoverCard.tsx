@@ -794,7 +794,7 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
               return (
                 <span
                   title={fallbackBadge.tooltip}
-                  className={`rounded-md border px-1.5 py-0.5 text-[9px] font-extrabold shadow-md backdrop-blur ${pillTone}`}
+                  className={`inline-flex h-[18px] items-center justify-center rounded-md border px-1.5 text-[9px] font-extrabold leading-none shadow-md backdrop-blur ${pillTone}`}
                 >
                   {fallbackBadge.shortLabel}
                 </span>

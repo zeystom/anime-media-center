@@ -13,6 +13,8 @@ import { getPathBasename, getPathDirname, formatFileSize, cleanSeriesTitle, clea
 import { toRailItem } from './hooks/useCatalog';
 import type { RailItem } from './hooks/useCatalog';
 import { useActiveHeroBannerUrl } from './utils/heroBanner';
+import { useDeveloperMode, useDeveloperOverrides } from './utils/devMode';
+import { DevPerfOverlay } from './components/common/DevPerfOverlay';
 import { markScrollActivity } from './utils/scrollState';
 import {
   clearNavHistoryForTabSwitch,
@@ -53,6 +55,7 @@ const DownloadsView = lazy(() => import('./components/Downloads/DownloadsView').
 
 interface CompletionPromptState extends CompletionPromptData {
   folderPath: string;
+  isDevPreview?: boolean;
 }
 
 function findLastWatchedFolder(
@@ -205,6 +208,18 @@ export const App: React.FC = () => {
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [startupUpdate, setStartupUpdate] = useState<UpdateInfoPayload | null>(null);
   const [appVersion, setAppVersion] = useState<string>('1.0.11');
+  const developerMode = useDeveloperMode();
+  const devOverrides = useDeveloperOverrides();
+  const devForceTrendingHero = developerMode && devOverrides.forceTrendingHero;
+  const devSimulateEmptyHome = developerMode && devOverrides.simulateEmptyHome;
+  const devShowPerfOverlay = developerMode && devOverrides.showPerfOverlay;
+  const devFastHeroIdle = developerMode && devOverrides.fastHeroIdle;
+  const [homeTrendingHeroSlide, setHomeTrendingHeroSlide] = useState<{
+    anilistId: number | null;
+    fallbackImage: string | null;
+  } | null>(null);
+  const [homeHasHero, setHomeHasHero] = useState<boolean>(false);
+  const homeScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const api = window.electronAPI;
@@ -2466,7 +2481,7 @@ export const App: React.FC = () => {
   );
 
   const handleCompletionPromptKeep = () => {
-    if (completionPrompt) {
+    if (completionPrompt && !completionPrompt.isDevPreview) {
       dismissedFoldersRef.current.add(completionPrompt.folderPath);
     }
     setCompletionPrompt(null);
@@ -2474,6 +2489,11 @@ export const App: React.FC = () => {
 
   const handleCompletionPromptDelete = async () => {
     if (!completionPrompt) return;
+    if (completionPrompt.isDevPreview) {
+      setCompletionPrompt(null);
+      showGlobalToast('Dev preview: "Delete files" clicked — no real files were touched.', 'info');
+      return;
+    }
     const { folderPath, sizeBytes } = completionPrompt;
     dismissedFoldersRef.current.add(folderPath);
     setCompletionPrompt(null);
@@ -2822,25 +2842,6 @@ export const App: React.FC = () => {
     return { enabled: true, status: 'Idle', icon: 'ShieldCheck', bgColor: 'bg-zinc-700', textColor: 'text-zinc-300' }
   }, [p2pState]);
 
-  const navbarAnimeId = activePlayerEpisode
-    ? null
-    : detailSource
-      ? detailSource.kind === 'catalog'
-        ? detailSource.item.anilistId
-        : detailSource.folder.anilistId ?? null
-      : currentTab === 'home'
-        ? mostRecentWatched?.folder?.anilistId ?? null
-        : null;
-  const navbarFallbackImage = activePlayerEpisode
-    ? null
-    : detailSource
-      ? detailSource.kind === 'catalog'
-        ? (detailSource.item.anilistId ? detailSource.item.posterUrl : detailSource.item.bannerUrl || detailSource.item.posterUrl)
-        : (detailSource.folder.anilistId ? detailSource.folder.posterUrl : detailSource.folder.bannerUrl || detailSource.folder.posterUrl)
-      : currentTab === 'home'
-        ? (mostRecentWatched?.folder?.anilistId ? mostRecentWatched?.folder?.posterUrl : mostRecentWatched?.folder?.bannerUrl || mostRecentWatched?.folder?.posterUrl)
-        : null;
-  const navbarBackdropImage = useActiveHeroBannerUrl(navbarAnimeId, navbarFallbackImage);
   const homeUpNextData = useMemo(
     () =>
       mostRecentWatched
@@ -2858,6 +2859,77 @@ export const App: React.FC = () => {
         : null,
     [mostRecentWatched],
   );
+
+  const effectiveHomeUpNext = (devForceTrendingHero || devSimulateEmptyHome) ? null : homeUpNextData;
+  const effectiveHasHomeHero = Boolean(effectiveHomeUpNext || homeHasHero);
+
+  useEffect(() => {
+    homeHeroElRef.current = null;
+    homeHeroHeightRef.current = 0;
+    homeHeroObserverRef.current?.disconnect();
+    if (currentTab === 'home' && !detailSource && effectiveHasHomeHero) {
+      const scrollTop = homeScrollRef.current?.scrollTop ?? 0;
+      if (scrollTop <= 2) {
+        updateNavbarBackdropProgress(1);
+      }
+    }
+  }, [effectiveHasHomeHero, effectiveHomeUpNext, currentTab, detailSource, updateNavbarBackdropProgress]);
+
+  const navbarAnimeId = activePlayerEpisode
+    ? null
+    : detailSource
+      ? detailSource.kind === 'catalog'
+        ? detailSource.item.anilistId
+        : detailSource.folder.anilistId ?? null
+      : currentTab === 'home'
+        ? homeTrendingHeroSlide
+          ? homeTrendingHeroSlide.anilistId
+          : effectiveHomeUpNext?.anilistId ?? null
+        : null;
+  const navbarFallbackImage = activePlayerEpisode
+    ? null
+    : detailSource
+      ? detailSource.kind === 'catalog'
+        ? (detailSource.item.anilistId ? detailSource.item.posterUrl : detailSource.item.bannerUrl || detailSource.item.posterUrl)
+        : (detailSource.folder.anilistId ? detailSource.folder.posterUrl : detailSource.folder.bannerUrl || detailSource.folder.posterUrl)
+      : currentTab === 'home'
+        ? homeTrendingHeroSlide
+          ? homeTrendingHeroSlide.fallbackImage
+          : effectiveHomeUpNext
+            ? (mostRecentWatched?.folder?.anilistId ? mostRecentWatched?.folder?.posterUrl : mostRecentWatched?.folder?.bannerUrl || mostRecentWatched?.folder?.posterUrl) ?? null
+            : null
+        : null;
+  const navbarBackdropImage = useActiveHeroBannerUrl(navbarAnimeId, navbarFallbackImage);
+
+  const devDiagnosticsSummary = useMemo(
+    () => ({
+      foldersCount: visibleFolders.length,
+      episodesCount: visibleFolders.reduce((sum, folder) => sum + folder.episodes.length, 0),
+      historyCount: Object.keys(history).length,
+      userEntriesCount: Object.keys(userEntries).length,
+      notificationsCount: notifications.length,
+      followedCount: followedAnime.length,
+      p2pEnabled: Boolean(p2pState?.enabled),
+      activeDownloads:
+        p2pState?.jobs.filter((job) => job.status === 'downloading' || job.status === 'connecting').length ?? 0,
+    }),
+    [visibleFolders, history, userEntries, notifications.length, followedAnime.length, p2pState],
+  );
+
+  const handleDevPreviewHome = useCallback(() => {
+    handleCloseSettings();
+    handleSelectTab('home');
+  }, [handleCloseSettings, handleSelectTab]);
+
+  const handleTriggerDevCompletionPrompt = useCallback(() => {
+    handleCloseSettings();
+    setCompletionPrompt({
+      title: "Frieren: Beyond Journey's End (Dev Preview)",
+      sizeBytes: 14_820_000_000,
+      folderPath: '',
+      isDevPreview: true,
+    });
+  }, [handleCloseSettings]);
 
   const activeDetailAnilistId = detailSource
     ? detailSource.kind === 'catalog'
@@ -2939,10 +3011,11 @@ export const App: React.FC = () => {
         }`}
       >
         {/* Home Tab View — full-bleed hero starts beneath the translucent navbar
-            when UpNext is mounted; otherwise pt-[72px] keeps rails clear of it. */}
+            when a hero (UpNext or Trending Carousel) is mounted; otherwise pt-[72px] keeps rails clear of it. */}
         {(visitedTabs.has('home') || currentTab === 'home') && <div
+          ref={homeScrollRef}
           data-hover-portal-root="true"
-          className={`relative h-full overflow-y-auto scroll-composited ${mostRecentWatched ? '' : 'pt-[72px]'} ${currentTab === 'home' ? 'block' : 'hidden'}`}
+          className={`relative h-full overflow-y-auto scroll-composited ${effectiveHasHomeHero ? '' : 'pt-[72px]'} ${currentTab === 'home' ? 'block' : 'hidden'}`}
           onScroll={(event) => {
             const container = event.currentTarget;
             const scrollTop = container.scrollTop;
@@ -2995,12 +3068,26 @@ export const App: React.FC = () => {
             followedAnime={followedAnime}
             libraryReady={!loading}
             isActive={currentTab === 'home'}
+            isHomeInteractive={
+              currentTab === 'home' &&
+              !detailSource &&
+              !activePlayerEpisode &&
+              !settingsOpen &&
+              !trailerTarget &&
+              !completionPrompt
+            }
+            titleLanguage={settings.animeTitleLanguage ?? 'english'}
+            devForceTrendingHero={devForceTrendingHero}
+            devSimulateEmptyHome={devSimulateEmptyHome}
+            devFastHeroIdle={devFastHeroIdle}
             onPlayEpisode={handlePlayEpisode}
             onSelectCatalogItem={handleSelectCatalogItem}
             onSelectLocalFolder={handleSelectLocalFolder}
             onOpenSchedule={handleOpenSchedule}
             onOpenDiscover={handleOpenDiscover}
             onWatchTrailer={handleWatchTrailer}
+            onTrendingHeroActiveChange={setHomeTrendingHeroSlide}
+            onHeroPresenceChange={setHomeHasHero}
           />
         </div>}
 
@@ -3232,7 +3319,12 @@ export const App: React.FC = () => {
         onSave={handleSaveSettings}
         initialTab={settingsInitialTab}
         dismissRef={settingsDismissRef}
+        onPreviewHome={handleDevPreviewHome}
+        onTriggerDevCompletionPrompt={handleTriggerDevCompletionPrompt}
+        devDiagnosticsSummary={devDiagnosticsSummary}
       /></Suspense>}
+
+      {devShowPerfOverlay && <DevPerfOverlay />}
 
       {/* Startup Update Prompt */}
       {startupUpdate && (

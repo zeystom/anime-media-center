@@ -31,9 +31,11 @@ const liveBannerByAnimeId = new Map<number, string | null>()
 
 let diskBootstrapStarted = false
 let diskBootstrapDone = false
+let diskBootstrapPromise: Promise<void> | null = null
 let cacheRevision = 0
 const cacheListeners = new Set<() => void>()
 const activeBannerSubscribers = new Set<() => void>()
+const prefetchInFlight = new Map<string, Promise<string | null>>()
 
 function notifyActiveBannerSubscribers(): void {
   for (const listener of activeBannerSubscribers) listener()
@@ -45,15 +47,19 @@ function notifyBannerListeners(): void {
   notifyActiveBannerSubscribers()
 }
 
-function ensureDiskBootstrap(): void {
-  if (diskBootstrapStarted || typeof window === 'undefined') return
+function ensureDiskBootstrap(): Promise<void> {
+  if (diskBootstrapDone || typeof window === 'undefined') {
+    return Promise.resolve()
+  }
+  if (diskBootstrapPromise) return diskBootstrapPromise
   const getter = window.electronAPI?.getCachedHeroBanners
   if (typeof getter !== 'function') {
+    diskBootstrapStarted = true
     diskBootstrapDone = true
-    return
+    return Promise.resolve()
   }
   diskBootstrapStarted = true
-  void getter()
+  diskBootstrapPromise = getter()
     .then((map) => {
       if (map && typeof map === 'object') {
         for (const [key, url] of Object.entries(map)) {
@@ -71,6 +77,7 @@ function ensureDiskBootstrap(): void {
       diskBootstrapDone = true
       notifyBannerListeners()
     })
+  return diskBootstrapPromise
 }
 
 /** Reset module caches (used by automated test suites). */
@@ -79,11 +86,29 @@ export function resetHeroBannerCaches(): void {
   dimensionInFlight.clear()
   resolvedBannerByAnimeId.clear()
   liveBannerByAnimeId.clear()
+  prefetchInFlight.clear()
   diskBootstrapStarted = false
   diskBootstrapDone = false
+  diskBootstrapPromise = null
   cacheRevision = 0
   cacheListeners.clear()
   activeBannerSubscribers.clear()
+}
+
+/**
+ * Clears in-memory hero banner caches at runtime while preserving active
+ * component subscriptions so mounted hero widgets immediately re-probe artwork.
+ */
+export function clearHeroBannerMemoryCache(): void {
+  dimensionCache.clear()
+  dimensionInFlight.clear()
+  resolvedBannerByAnimeId.clear()
+  liveBannerByAnimeId.clear()
+  prefetchInFlight.clear()
+  diskBootstrapStarted = true
+  diskBootstrapDone = true
+  diskBootstrapPromise = null
+  notifyBannerListeners()
 }
 
 /** Invalidate a broken persisted banner URL (e.g. host 404 after disk cache)
@@ -395,4 +420,67 @@ export function useResolvedHeroBanner({
   }
 
   return { bannerUrl: null, ready: false }
+}
+
+/**
+ * Resolves and caches the best widescreen HD banner for `anilistId` ahead of
+ * time (used by multi-slide hero carousels so switching to any slide renders
+ * its winning banner in 0 ms without probing on demand).
+ */
+export async function prefetchHeroBanner(
+  anilistId: number,
+  candidates: HeroBannerCandidate[],
+): Promise<string | null> {
+  if (!Number.isInteger(anilistId) || anilistId <= 0 || typeof window === 'undefined') {
+    return candidates[0]?.url ?? null
+  }
+  await ensureDiskBootstrap()
+  const existing = resolvedBannerByAnimeId.get(anilistId)
+  if (existing !== undefined) {
+    return existing
+  }
+  if (candidates.length === 0) return null
+
+  const inflightKey = `${anilistId}:${candidates.map((c) => `${c.scope}:${c.url}`).join('|')}`
+  const running = prefetchInFlight.get(inflightKey)
+  if (running) return running
+
+  const task = (async () => {
+    try {
+      const entries = await Promise.all(
+        candidates.map(async (c) => ({ url: c.url, ...(await probeBrowserImage(c.url)) })),
+      )
+      const timedOutUrls = new Set(entries.filter((entry) => entry.timedOut).map((entry) => entry.url))
+      const dimMap = new Map<string, BannerDimensions | null>(
+        entries.map((entry) => [entry.url, entry.dim]),
+      )
+      const winner = selectBestHeroBanner(candidates, dimMap)
+      const winnerDim = winner ? dimMap.get(winner) ?? null : null
+      const winnerCandidate = winner ? candidates.find((c) => c.url === winner) ?? null : null
+      const higherSeasonTimedOut = Boolean(
+        winnerCandidate &&
+          candidates.some(
+            (c) => timedOutUrls.has(c.url) && c.scope === 'season' && c.order < winnerCandidate.order,
+          ),
+      )
+      const winnerIsClean = Boolean(
+        winner &&
+          (timedOutUrls.size === 0 || (winnerDim && isWidescreenHd(winnerDim) && !higherSeasonTimedOut)),
+      )
+      if (winner && winnerIsClean) {
+        resolvedBannerByAnimeId.set(anilistId, winner)
+        void window.electronAPI?.saveCachedHeroBanner?.(anilistId, winner).catch(() => {})
+      }
+      if (!liveBannerByAnimeId.has(anilistId) || liveBannerByAnimeId.get(anilistId) !== winner) {
+        liveBannerByAnimeId.set(anilistId, winner)
+      }
+      notifyBannerListeners()
+      return winner
+    } finally {
+      prefetchInFlight.delete(inflightKey)
+    }
+  })()
+
+  prefetchInFlight.set(inflightKey, task)
+  return task
 }

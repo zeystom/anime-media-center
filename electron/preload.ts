@@ -275,4 +275,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('updater:startup-update-available', handler);
     return () => ipcRenderer.removeListener('updater:startup-update-available', handler);
   },
+  // Developer Tools
+  devGetRuntimeInfo: () => ipcRenderer.invoke('dev:get-runtime-info'),
+  devToggleDevTools: () => ipcRenderer.invoke('dev:toggle-devtools'),
+  devOpenPath: (target: 'userData' | 'metadataCache') => ipcRenderer.invoke('dev:open-path', target),
+  devClearHeroBannerCache: () => ipcRenderer.invoke('dev:clear-hero-banner-cache'),
+  devClearCatalogCache: () => ipcRenderer.invoke('dev:clear-catalog-cache'),
+  devTestOsNotification: (params?: { delayMs?: number; title?: string; body?: string }) =>
+    ipcRenderer.invoke('dev:test-os-notification', params),
+  devTestTaskbarProgress: (params: { mode: 'none' | 'normal' | 'indeterminate' | 'paused' | 'error'; progress?: number }) =>
+    ipcRenderer.invoke('dev:test-taskbar-progress', params),
 });

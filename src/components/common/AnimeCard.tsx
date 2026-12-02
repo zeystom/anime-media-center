@@ -281,12 +281,12 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
         {showCatalogBadges && (
           <div className="absolute left-1.5 right-9 top-1.5 flex flex-wrap items-start gap-1">
             {item.seasonYear != null && (
-              <span className="glass-pill inline-flex items-center rounded-md px-1.5 py-1 text-[9px] font-bold leading-none text-zinc-100">
+              <span className="glass-pill inline-flex h-[18px] items-center justify-center rounded-md px-1.5 text-[9px] font-bold leading-none text-zinc-100">
                 {item.seasonYear}
               </span>
             )}
             {releaseLabel && (
-              <span className={`glass-pill inline-flex items-center rounded-md px-1.5 py-1 text-[9px] font-bold leading-none ${releaseClass}`}>
+              <span className={`glass-pill inline-flex h-[18px] items-center justify-center rounded-md px-1.5 text-[9px] font-bold leading-none ${releaseClass}`}>
                 {releaseLabel}
                 {item.status === 'RELEASING' && item.episodesCount != null && airedEpisodes != null && (
                   <span className="ml-1 font-extrabold text-white">{airedEpisodes}/{item.episodesCount}</span>
@@ -297,13 +297,13 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
               </span>
             )}
             {formatLabel && (
-              <span className="glass-pill inline-flex items-center rounded-md px-1.5 py-1 text-[9px] font-bold leading-none text-zinc-100">
+              <span className="glass-pill inline-flex h-[18px] items-center justify-center rounded-md px-1.5 text-[9px] font-bold leading-none text-zinc-100">
                 {formatLabel}
               </span>
             )}
             <span
               title={ageRatingLoaded ? normalizedAgeRating.description : 'Loading MyAnimeList age rating…'}
-              className={`glass-pill inline-flex items-center rounded-md px-1.5 py-1 text-[9px] font-bold leading-none ${ageRatingTone}`}
+              className={`glass-pill inline-flex h-[18px] items-center justify-center rounded-md px-1.5 text-[9px] font-bold leading-none ${ageRatingTone}`}
             >
               {item.idMal == null ? 'NR' : ageRatingLoaded ? normalizedAgeRating.label : '…'}
             </span>
@@ -311,8 +311,8 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
         )}
 
         {item.averageScore != null && (
-          <div className="glass-pill absolute top-1 right-1 flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] font-bold text-white">
-            <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+          <div className="glass-pill absolute top-1.5 right-1.5 inline-flex h-[18px] items-center justify-center gap-1 rounded-md pl-1 pr-1.5 text-[10px] font-bold leading-none tabular-nums text-white">
+            <Star className="w-2.5 h-2.5 shrink-0 fill-amber-400 text-amber-400" />
             <span>{Math.round(item.averageScore)}</span>
           </div>
         )}

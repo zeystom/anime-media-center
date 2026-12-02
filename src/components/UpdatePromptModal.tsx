@@ -13,6 +13,7 @@ interface UpdatePromptModalProps {
   appVersion: string;
   onUpdateSettings?: (settings: Partial<import('../types').AppSettings>) => void | Promise<void>;
   hideDontShowAgain?: boolean;
+  previewMode?: boolean;
 }
 
 export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
@@ -22,6 +23,7 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
   appVersion,
   onUpdateSettings,
   hideDontShowAgain = false,
+  previewMode = false,
 }) => {
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -148,7 +150,7 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || previewMode) return;
     const api = window.electronAPI;
     if (!api) return;
 
@@ -194,7 +196,7 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
   if (!isOpen) return null;
 
   const handleDismiss = async () => {
-    if (!hideDontShowAgain && dontShowAgain) {
+    if (!previewMode && !hideDontShowAgain && dontShowAgain) {
       try {
         const updaterPayload = {
           checkForUpdatesOnStartup: false,
@@ -214,6 +216,11 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
   };
 
   const handleStartUpdate = async () => {
+    if (previewMode) {
+      showGlobalToast('Dev preview: Update download simulated (no installer fetched).', 'info');
+      onClose();
+      return;
+    }
     if (dontShowAgain) {
       try {
         const updaterPayload = {
@@ -248,6 +255,11 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
   };
 
   const handleInstallNow = () => {
+    if (previewMode) {
+      showGlobalToast('Dev preview: Restart & Install simulated.', 'info');
+      onClose();
+      return;
+    }
     window.electronAPI.installUpdate();
   };
 

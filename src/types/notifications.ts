@@ -19,7 +19,7 @@ export type NotificationActionType =
   | 'open-downloads'
   | 'open-whisper'
   | 'open-settings'
-export type SettingsTabId = 'general' | 'subtitles' | 'ai' | 'downloads' | 'backup' | 'updates'
+export type SettingsTabId = 'general' | 'subtitles' | 'ai' | 'downloads' | 'backup' | 'updates' | 'developer'
 
 export interface AppNotification {
   id: string

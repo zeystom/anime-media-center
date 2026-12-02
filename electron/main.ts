@@ -22,9 +22,9 @@ import { extractEpisodeNumber } from './episodes';
 import { parseReleaseCore } from '../src/lib/releaseParser/regexEngine.ts';
 import { classifyRelease, getTorrentLanguageLabel, matchesReleaseLanguagePreferences, type TorrentLanguageCode } from '../src/lib/releaseParser/releaseClassification.ts';
 import { checkEpisodeDownloading, isFolderDownloading } from './torrents';
-import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, searchStudios, getCatalogDetails, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons, setCatalogUpdatedListener } from './catalog';
+import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, searchStudios, getCatalogDetails, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons, setCatalogUpdatedListener, clearCatalogCache } from './catalog';
 import { queryAnimeCharacters } from './anilist';
-import { fetchRemoteEpisodes, getFastHeroBannerSources, isAniZipCacheFresh, readCachedHeroBanners, saveCachedHeroBanner, setRemoteEpisodesUpdateListener } from './aniZip';
+import { fetchRemoteEpisodes, getFastHeroBannerSources, isAniZipCacheFresh, readCachedHeroBanners, saveCachedHeroBanner, clearCachedHeroBanners, setRemoteEpisodesUpdateListener } from './aniZip';
 import { warmFribbIndex } from './fribb';
 import { userLibrary, UserListStatus } from './userLibrary';
 import { getUpdatedAgeRatings, startAgeRatingsUpdater } from './ageRatings';
@@ -2524,6 +2524,127 @@ function setupIpcHandlers() {
     installUpdate();
     return { success: true };
   });
+
+  // Developer Tools IPCs (gated behind session-only UI unlock in Settings)
+  const activeDevNotifications = new Set<Notification>();
+
+  ipcMain.handle('dev:get-runtime-info', () => ({
+    appVersion: getAppVersion(),
+    electronVersion: process.versions.electron,
+    chromeVersion: process.versions.chrome,
+    nodeVersion: process.versions.node,
+    platform: process.platform,
+    arch: process.arch,
+    userDataPath: resolveUserDataPath(),
+    metadataCacheDir: storage.getMetadataCacheDir(),
+    isPackaged: app.isPackaged,
+  }));
+
+  ipcMain.handle('dev:toggle-devtools', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    mainWindow.webContents.toggleDevTools();
+    return mainWindow.webContents.isDevToolsOpened();
+  });
+
+  ipcMain.handle('dev:open-path', async (_event, target: 'userData' | 'metadataCache') => {
+    if (target !== 'userData' && target !== 'metadataCache') {
+      return { success: false, error: 'Unsupported path target' };
+    }
+    const resolved = target === 'userData' ? resolveUserDataPath() : storage.getMetadataCacheDir();
+    try {
+      fs.mkdirSync(resolved, { recursive: true });
+      const err = await shell.openPath(resolved);
+      return err ? { success: false, path: resolved, error: err } : { success: true, path: resolved };
+    } catch (e: any) {
+      return { success: false, path: resolved, error: e?.message || 'Failed to open path' };
+    }
+  });
+
+  ipcMain.handle('dev:clear-hero-banner-cache', () => clearCachedHeroBanners());
+
+  ipcMain.handle('dev:clear-catalog-cache', () => clearCatalogCache());
+
+  ipcMain.handle(
+    'dev:test-os-notification',
+    (_event, params?: { delayMs?: number; title?: string; body?: string }) => {
+      const supported = typeof Notification.isSupported === 'function' ? Notification.isSupported() : true;
+      if (!supported) {
+        return { supported: false, scheduled: false };
+      }
+      const rawDelay = Number(params?.delayMs ?? 0);
+      const delayMs = Number.isFinite(rawDelay) ? Math.max(0, Math.min(10_000, Math.round(rawDelay))) : 0;
+      const title =
+        typeof params?.title === 'string' && params.title.trim()
+          ? params.title.trim()
+          : 'Kaiko — Developer Test Notification';
+      const body =
+        typeof params?.body === 'string' && params.body.trim()
+          ? params.body.trim()
+          : 'OS toast delivery & click-to-focus verification succeeded.';
+
+      const fire = () => {
+        try {
+          const icon = resolveWindowIconPath(__dirname);
+          const notification = new Notification({
+            title,
+            body,
+            ...(icon ? { icon } : {}),
+            silent: false,
+          });
+          activeDevNotifications.add(notification);
+          const release = () => activeDevNotifications.delete(notification);
+          notification.on('close', release);
+          notification.on('click', () => {
+            release();
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              try {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show();
+                mainWindow.focus();
+              } catch {}
+            }
+          });
+          notification.show();
+        } catch (err) {
+          console.warn('[Dev] Failed to show OS notification:', err);
+        }
+      };
+
+      if (delayMs > 0) {
+        const timer = setTimeout(fire, delayMs);
+        timer.unref?.();
+      } else {
+        fire();
+      }
+      return { supported: true, scheduled: true };
+    },
+  );
+
+  ipcMain.handle(
+    'dev:test-taskbar-progress',
+    (_event, params: { mode: 'none' | 'normal' | 'indeterminate' | 'paused' | 'error'; progress?: number }) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      const mode = params?.mode;
+      if (mode === 'none') {
+        taskbarProgress.reapply();
+        return true;
+      }
+      const allowedModes = new Set(['normal', 'indeterminate', 'paused', 'error']);
+      if (!allowedModes.has(mode)) return false;
+      const raw = Number(params?.progress ?? 0.65);
+      const progress = mode === 'indeterminate'
+        ? 0.5
+        : Number.isFinite(raw)
+          ? Math.max(0.01, Math.min(1, raw))
+          : 0.65;
+      try {
+        mainWindow.setProgressBar(progress, { mode });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  );
 }
 
 app.whenReady().then(createWindow);

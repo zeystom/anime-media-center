@@ -137,6 +137,41 @@ export function setCatalogUpdatedListener(listener: ((event: CatalogUpdateEvent)
   catalogUpdatedListener = listener;
 }
 
+/**
+ * Clears in-memory and disk catalog caches and notifies active sections so
+ * Home & Discover views re-fetch fresh AniList metadata.
+ */
+export function clearCatalogCache(): { clearedFiles: number } {
+  memoryCache.clear();
+  for (const timer of staleRefreshTimers.values()) {
+    clearTimeout(timer);
+  }
+  staleRefreshTimers.clear();
+
+  let clearedFiles = 0;
+  try {
+    const dir = storage.getMetadataCacheDir();
+    if (fs.existsSync(dir)) {
+      for (const name of fs.readdirSync(dir)) {
+        if (name.startsWith('catalog_') && name.endsWith('.json')) {
+          try {
+            fs.unlinkSync(path.join(dir, name));
+            clearedFiles++;
+          } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  const sections: CatalogUpdateSection[] = ['trending', 'season', 'allTime', 'genrePicks', 'schedule'];
+  for (const section of sections) {
+    try {
+      catalogUpdatedListener?.({ section });
+    } catch {}
+  }
+  return { clearedFiles };
+}
+
 const TTL_TRENDING_MS = 30 * 60 * 1000; // 30 minutes
 const TTL_POPULAR_SEASON_MS = 6 * 60 * 60 * 1000; // 6 hours
 const TTL_ALL_TIME_POPULAR_MS = 24 * 60 * 60 * 1000; // 24 hours
