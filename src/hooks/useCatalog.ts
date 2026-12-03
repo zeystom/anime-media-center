@@ -12,6 +12,7 @@ export interface RailItem {
   idMal?: number | null
   title: string
   posterUrl: string | null
+  coverColor?: string | null
   bannerUrl?: string | null
   trailer?: CatalogTrailer | null
   description?: string | null
@@ -33,7 +34,7 @@ export interface RailItem {
   synonyms?: string[]
 }
 
-export type CatalogSection = 'trending' | 'season' | 'allTime' | 'airingToday' | 'recommended'
+export type CatalogSection = 'trending' | 'season' | 'justAired' | 'allTime' | 'airingToday' | 'recommended'
 
 interface CatalogSectionState {
   items: RailItem[]
@@ -81,6 +82,8 @@ export function toRailItem(item: CatalogItem | AiringEntry): RailItem {
       anilistId: entry.anilistId,
       title: entry.title,
       posterUrl: entry.posterUrl,
+      coverColor: entry.coverColor ?? null,
+      bannerUrl: entry.bannerUrl ?? null,
       airingAt: entry.airingAt,
       airingEpisode: entry.episode ?? undefined,
     }
@@ -92,6 +95,7 @@ export function toRailItem(item: CatalogItem | AiringEntry): RailItem {
     idMal: catalog.idMal,
     title: resolvedTitle,
     posterUrl: catalog.posterUrl,
+    coverColor: catalog.coverColor ?? null,
     bannerUrl: catalog.bannerUrl,
     trailer: catalog.trailer ?? null,
     description: catalog.description ?? null,
@@ -147,6 +151,8 @@ async function fetchSectionItems(section: CatalogSection): Promise<RailItem[]> {
       return (await window.electronAPI.getCatalogTrending()).map(toRailItem)
     case 'season':
       return (await window.electronAPI.getCatalogSeason()).map(toRailItem)
+    case 'justAired':
+      return (await window.electronAPI.getCatalogJustAired()).map(toRailItem)
     case 'allTime':
       return (await window.electronAPI.getCatalogAllTime()).map(toRailItem)
     case 'recommended':

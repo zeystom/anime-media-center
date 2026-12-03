@@ -154,8 +154,8 @@ export interface SeasonPreference {
 }
 
 export type DiscoverSeason = 'WINTER' | 'SPRING' | 'SUMMER' | 'FALL';
-export type DiscoverMode = 'season' | 'trending' | 'popular' | 'recommended' | 'search';
-export type DiscoverSort = 'RECOMMENDATION' | 'POPULARITY_DESC' | 'TRENDING_DESC' | 'SCORE_DESC' | 'TITLE_ROMAJI' | 'SEARCH_MATCH';
+export type DiscoverMode = 'season' | 'trending' | 'justAired' | 'popular' | 'recommended' | 'search';
+export type DiscoverSort = 'RECOMMENDATION' | 'RECENTLY_AIRED' | 'POPULARITY_DESC' | 'TRENDING_DESC' | 'SCORE_DESC' | 'TITLE_ROMAJI' | 'SEARCH_MATCH';
 export type DiscoverAgeRating = 'ALL' | 'G' | 'PG' | 'PG-13' | 'R-17+' | 'R+' | 'NR';
 
 export interface CatalogStudio {

@@ -22,10 +22,10 @@ import { extractEpisodeNumber } from './episodes';
 import { parseReleaseCore } from '../src/lib/releaseParser/regexEngine.ts';
 import { classifyRelease, getTorrentLanguageLabel, matchesReleaseLanguagePreferences, type TorrentLanguageCode } from '../src/lib/releaseParser/releaseClassification.ts';
 import { checkEpisodeDownloading, isFolderDownloading } from './torrents';
-import { getTrending, getPopularSeason, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, searchStudios, getCatalogDetails, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons, setCatalogUpdatedListener, clearCatalogCache } from './catalog';
+import { getTrending, getPopularSeason, getJustAired, getAllTimePopular, getAiringSchedule, getRecommendations, getGenrePicks, getDiscoverCatalog, searchCatalog, searchStudios, getCatalogDetails, isCatalogDetailsCached, getAnimeTrailer, getCatalogFranchise, getCatalogFranchiseSeasons, setCatalogUpdatedListener, clearCatalogCache } from './catalog';
 import { queryAnimeCharacters } from './anilist';
 import { fetchRemoteEpisodes, getFastHeroBannerSources, isAniZipCacheFresh, readCachedHeroBanners, saveCachedHeroBanner, clearCachedHeroBanners, setRemoteEpisodesUpdateListener } from './aniZip';
-import { warmFribbIndex } from './fribb';
+import { onFribbIndexReady, warmFribbIndex } from './fribb';
 import { userLibrary, UserListStatus } from './userLibrary';
 import { getUpdatedAgeRatings, startAgeRatingsUpdater } from './ageRatings';
 import { computeDiskUsage, computeFoldersDiskSpace, computeStorageOverview, deleteAnime, deleteEpisodes } from './libraryManager';
@@ -191,8 +191,11 @@ interface FolderScanCacheEntry {
 }
 const folderScanCache = new Map<string, FolderScanCacheEntry>();
 const FOLDER_SCAN_TTL_MS = 60_000;
+let libraryScanEpoch = 0;
+const downloadedFolderAnilistHints = new Map<string, number>();
 
 function invalidateFolderScanCache(folderPath?: string | null): void {
+  libraryScanEpoch += 1;
   storage.clearLibraryCache();
   if (!folderPath) return;
   const norm = path.resolve(folderPath).toLowerCase();
@@ -400,7 +403,7 @@ async function findMediaFolders(rootDir: string, maxDepth = 4): Promise<string[]
 }
 
 let streamServerStartPromise: Promise<number | void> | null = null;
-let inFlightScan: { rootsKey: string; promise: Promise<AnimeFolder[]> } | null = null;
+let inFlightScan: { rootsKey: string; epoch: number; promise: Promise<AnimeFolder[]> } | null = null;
 
 function emitStartupStatus(payload: { phase: string; detail?: string; progress: number }): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -416,10 +419,15 @@ function resolveScanRoots(rootPath?: string | string[]): string[] {
     targetRoots = rootPath;
   } else if (typeof rootPath === 'string' && rootPath.trim().length > 0) {
     targetRoots = [rootPath.trim()];
-  } else if (Array.isArray(settings.libraryFolders) && settings.libraryFolders.length > 0) {
-    targetRoots = settings.libraryFolders;
-  } else if (settings.defaultLibraryRoot) {
-    targetRoots = [settings.defaultLibraryRoot];
+  } else {
+    if (Array.isArray(settings.libraryFolders) && settings.libraryFolders.length > 0) {
+      targetRoots = [...settings.libraryFolders];
+    } else if (settings.defaultLibraryRoot) {
+      targetRoots = [settings.defaultLibraryRoot];
+    }
+    if (settings.downloadTargetFolder && fs.existsSync(settings.downloadTargetFolder)) {
+      targetRoots.push(settings.downloadTargetFolder);
+    }
   }
 
   return Array.from(new Set(targetRoots.map((r) => path.resolve(r))));
@@ -431,7 +439,8 @@ async function performLibraryScan(
 ): Promise<AnimeFolder[]> {
   const uniqueRoots = resolveScanRoots(rootPath);
   const rootsKey = uniqueRoots.map((r) => r.toLowerCase()).sort().join('|');
-  if (inFlightScan && inFlightScan.rootsKey === rootsKey) {
+  const scanEpoch = libraryScanEpoch;
+  if (inFlightScan && inFlightScan.rootsKey === rootsKey && inFlightScan.epoch === scanEpoch) {
     return inFlightScan.promise;
   }
 
@@ -511,7 +520,7 @@ async function performLibraryScan(
           posterUrl: kitsuData?.posterUrl || null,
           bannerUrl: kitsuData?.bannerUrl || null,
           canonicalTitle: kitsuData?.canonicalTitle || null,
-          anilistId: kitsuData?.anilistId ?? null,
+          anilistId: kitsuData?.anilistId ?? downloadedFolderAnilistHints.get(path.resolve(folderPath).toLowerCase()) ?? null,
           synopsis: kitsuData?.synopsis || null,
           genres: kitsuData?.genres || [],
           averageScore: kitsuData?.averageScore || null,
@@ -531,11 +540,13 @@ async function performLibraryScan(
       a.folderName.localeCompare(b.folderName, undefined, { sensitivity: 'base', numeric: true })
     );
 
-    storage.saveLibraryCache(uniqueRoots, animeFolders);
+    if (scanEpoch === libraryScanEpoch) {
+      storage.saveLibraryCache(uniqueRoots, animeFolders);
+    }
     return animeFolders;
   })();
 
-  inFlightScan = { rootsKey, promise: scanPromise };
+  inFlightScan = { rootsKey, epoch: scanEpoch, promise: scanPromise };
   try {
     return await scanPromise;
   } finally {
@@ -820,11 +831,31 @@ function setupIpcHandlers() {
     },
     onFilesExposed: (job, newlyExposedFiles) => {
       if (newlyExposedFiles.length > 0) {
+        if (job.targetFolder && typeof job.anilistId === 'number' && job.anilistId > 0) {
+          downloadedFolderAnilistHints.set(path.resolve(job.targetFolder).toLowerCase(), job.anilistId);
+        }
         invalidateFolderScanCache(job.targetFolder);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('library:updated', {
+            folderPath: job.targetFolder || null,
+            anilistId: job.anilistId ?? null,
+            reason: 'files-exposed',
+          });
+        }
       }
     },
     onJobCompleted: (job) => {
+      if (job.targetFolder && typeof job.anilistId === 'number' && job.anilistId > 0) {
+        downloadedFolderAnilistHints.set(path.resolve(job.targetFolder).toLowerCase(), job.anilistId);
+      }
       invalidateFolderScanCache(job.targetFolder);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('library:updated', {
+          folderPath: job.targetFolder || null,
+          anilistId: job.anilistId ?? null,
+          reason: 'torrent-complete',
+        });
+      }
       desktopNotifier.notifyTorrentComplete(job);
     },
     persistDir: path.join(resolveUserDataPath(), 'torrents'),
@@ -1377,6 +1408,9 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('get-folder-episodes', async (_event, folderPath) => {
+    if (streamServer.getPort() === 0 && streamServerStartPromise) {
+      await streamServerStartPromise;
+    }
     return await scanFolderForEpisodes(folderPath, streamServer.getPort());
   });
 
@@ -1816,6 +1850,10 @@ function setupIpcHandlers() {
     return getPopularSeason();
   });
 
+  ipcMain.handle('catalog:just-aired', async () => {
+    return getJustAired();
+  });
+
   ipcMain.handle('catalog:all-time', async () => {
     return getAllTimePopular();
   });
@@ -1909,20 +1947,53 @@ function setupIpcHandlers() {
   });
 
   // Hover-prefetch: warm the pipeline while the cursor rests on a card.
-  // Debounce lives in the renderer; here a fresh-cache skip + a small interval
-  // guard keep a rail sweep from producing any network traffic.
+  // Dwell + sliding-window budget live in the renderer; here fresh-cache skips,
+  // in-flight caps (at most 1 concurrent speculative warm), and spacing guards
+  // keep rapid cursor sweeps from ever flooding IPC or upstream APIs.
   let lastWarmStartedAt = 0;
+  let episodesWarmInFlight = false;
   ipcMain.on('metadata:remote-episodes-warm', (_event, anilistId: number) => {
     const id = Math.trunc(Number(anilistId));
     if (!Number.isFinite(id) || id <= 0) return;
     if (isAniZipCacheFresh(id)) return;
-    if (Date.now() - lastWarmStartedAt < 700) return;
-    lastWarmStartedAt = Date.now();
-    void fetchRemoteEpisodes(id).catch(() => {});
+    if (episodesWarmInFlight) return;
+    const now = Date.now();
+    if (now - lastWarmStartedAt < 900) return;
+    lastWarmStartedAt = now;
+    episodesWarmInFlight = true;
+    void fetchRemoteEpisodes(id)
+      .catch(() => {})
+      .finally(() => {
+        episodesWarmInFlight = false;
+      });
   });
 
-  const fribbWarmTimer = setTimeout(() => void warmFribbIndex(), 2_000);
+  let lastDetailsWarmStartedAt = 0;
+  let detailsWarmInFlight = false;
+  ipcMain.on('catalog:details-warm', (_event, anilistId: number) => {
+    const id = Math.trunc(Number(anilistId));
+    if (!Number.isFinite(id) || id <= 0) return;
+    if (isCatalogDetailsCached(id)) return;
+    if (detailsWarmInFlight) return;
+    const now = Date.now();
+    if (now - lastDetailsWarmStartedAt < 1000) return;
+    lastDetailsWarmStartedAt = now;
+    detailsWarmInFlight = true;
+    void getCatalogDetails(id, { priority: 'low' })
+      .catch(() => {})
+      .finally(() => {
+        detailsWarmInFlight = false;
+      });
+  });
+
+  const fribbWarmTimer = setTimeout(() => void warmFribbIndex(), 500);
   fribbWarmTimer.unref?.();
+
+  onFribbIndexReady(() => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('metadata:fribb-ready');
+    }
+  });
 
   // ---- User Library (watching/completed/planning/dropped statuses + scores) ----
   ipcMain.handle('user-library:get-all', async () => {

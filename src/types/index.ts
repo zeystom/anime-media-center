@@ -189,6 +189,7 @@ export interface ElectronAPI {
   onFullScreenChange: (callback: (isFull: boolean) => void) => () => void;
   onWindowFocusRestored?: (callback: () => void) => () => void;
   onOsNotificationClicked?: (callback: (payload: OsNotificationClickPayload) => void) => () => void;
+  onLibraryUpdated?: (callback: (payload: { folderPath?: string | null; anilistId?: number | null; reason?: string }) => void) => () => void;
   syncPlayerCursor?: () => void;
   /** Fired on progressive episodes-pipeline pushes (first snapshot, hedge
    *  page, retries, final) — the payload is delivered with the event. */
@@ -200,6 +201,7 @@ export interface ElectronAPI {
   // Catalog & Metadata Service
   getCatalogTrending: () => Promise<CatalogItem[]>;
   getCatalogSeason: () => Promise<CatalogItem[]>;
+  getCatalogJustAired: () => Promise<CatalogItem[]>;
   getCatalogAllTime: () => Promise<CatalogItem[]>;
   getCatalogGenrePicks: () => Promise<GenrePickRail[]>;
   getAiringSchedule: (weekOffset?: number) => Promise<AiringEntry[]>;
@@ -208,6 +210,7 @@ export interface ElectronAPI {
   searchStudios?: (query: string) => Promise<import('../../electron/types').CatalogStudio[]>;
   getDiscoverCatalog: (params: import('../../electron/types').DiscoverCatalogParams) => Promise<DiscoverCatalogPage>;
   getCatalogDetails: (anilistId: number) => Promise<CatalogItem | null>;
+  warmCatalogDetails?: (anilistId: number) => void;
   getAnimeTrailer?: (params: { anilistId?: number | null; idMal?: number | null; title?: string | null }) => Promise<CatalogTrailer | null>;
   getTrailerEmbedUrl?: (trailer: { id: string; site?: string }) => Promise<string>;
   getUpdatedAgeRatings: () => Promise<Record<string, number>>;
@@ -217,6 +220,7 @@ export interface ElectronAPI {
   getCachedHeroBanners: () => Promise<Record<string, string>>;
   saveCachedHeroBanner: (anilistId: number, bannerUrl: string) => Promise<void>;
   getFastHeroBannerSources: (anilistId: number) => Promise<HeroBannerSources>;
+  onFribbReady?: (callback: () => void) => () => void;
   // User Library
   getUserLibrary: () => Promise<Record<number, UserLibraryEntry>>;
   setUserLibraryStatus: (

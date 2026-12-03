@@ -36,6 +36,14 @@ let downloadInFlight: Promise<Map<number, FribbIds>> | null = null;
 let lastDownloadAttemptAt = 0;
 let kitsuToAnilist: Map<number, number> | null = null;
 let kitsuReverseBuiltAt = 0;
+const readyListeners = new Set<() => void>();
+
+export function onFribbIndexReady(listener: () => void): () => void {
+  readyListeners.add(listener);
+  return () => {
+    readyListeners.delete(listener);
+  };
+}
 
 function cacheFile(): string {
   return path.join(storage.getMetadataCacheDir(), 'fribb_anime_list.json');
@@ -73,11 +81,13 @@ function readDiskIndex(): { map: Map<number, FribbIds>; fetchedAt: number } | nu
   }
 }
 
-function writeDiskIndex(map: Map<number, FribbIds>): void {
+async function writeDiskIndexAsync(map: Map<number, FribbIds>): Promise<void> {
   try {
+    const file = cacheFile();
     const mappings: Record<string, FribbIds> = {};
     for (const [anilistId, ids] of map) mappings[String(anilistId)] = ids;
-    fs.writeFileSync(cacheFile(), JSON.stringify({ version: FRIBB_CACHE_VERSION, fetchedAt: Date.now(), mappings }), 'utf-8');
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify({ version: FRIBB_CACHE_VERSION, fetchedAt: Date.now(), mappings }), 'utf-8');
   } catch {}
 }
 
@@ -109,9 +119,17 @@ function ensureDownloadInFlight(): Promise<Map<number, FribbIds>> | null {
   lastDownloadAttemptAt = Date.now();
   const task = downloadIndex()
     .then((fresh) => {
+      const wasEmpty = indexById.size === 0;
       indexById = fresh;
       loadedAt = Date.now();
-      writeDiskIndex(fresh);
+      void writeDiskIndexAsync(fresh);
+      if (wasEmpty && fresh.size > 0) {
+        for (const listener of readyListeners) {
+          try {
+            listener();
+          } catch {}
+        }
+      }
       return fresh;
     })
     .catch((err: any) => {
@@ -147,7 +165,7 @@ export async function getFribbIndex(): Promise<Map<number, FribbIds>> {
           await Promise.race([
             pendingDownload,
             new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, 2000);
+              timer = setTimeout(resolve, 3500);
               timer.unref?.();
             }),
           ]);
@@ -179,6 +197,21 @@ export function lookupAnilistIdByKitsu(kitsuId: number): number | null {
     kitsuReverseBuiltAt = loadedAt;
   }
   return kitsuToAnilist.get(Math.trunc(Number(kitsuId))) ?? null;
+}
+
+/**
+ * Synchronously loads the disk-cached Fribb index into memory without starting
+ * or awaiting any remote 6 MB download. Safe on cold-start hot paths.
+ */
+export function loadFribbDiskIndexOnly(): Map<number, FribbIds> {
+  if (indexById.size === 0) {
+    const disk = readDiskIndex();
+    if (disk) {
+      indexById = disk.map;
+      loadedAt = disk.fetchedAt;
+    }
+  }
+  return indexById;
 }
 
 export function warmFribbIndex(): void {

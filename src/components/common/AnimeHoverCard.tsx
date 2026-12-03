@@ -5,6 +5,7 @@ import type { CatalogTrailer } from '../../types';
 import type { LocalBadgeState } from '../../hooks/useLocalStatus';
 import { useCardActions } from '../../contexts/CardActionsContext';
 import { isScrollActive, markScrollActivity } from '../../utils/scrollState';
+import { cancelHoverDetailPrefetch, scheduleHoverDetailPrefetch } from '../../utils/hoverPrefetch';
 import { resolveMediaBadge, type MediaBadgeInfo } from '../../utils/mediaBadges';
 import { StatusBadges } from './StatusBadges';
 import {
@@ -308,6 +309,18 @@ export const AnimeHoverCardPortal: React.FC<AnimeHoverCardPortalProps> = ({
       pointerDownClearTimerRef.current = null;
     }
   }, []);
+
+  useEffect(() => {
+    const anilistId = data.anilistId;
+    if (!open || typeof anilistId !== 'number' || anilistId <= 0) return;
+    scheduleHoverDetailPrefetch({
+      anilistId,
+      bannerUrl: data.bannerUrl ?? null,
+    });
+    return () => {
+      cancelHoverDetailPrefetch(anilistId);
+    };
+  }, [open, data.anilistId, data.bannerUrl]);
 
   // Reset image fallback chain whenever the displayed title/artwork changes
   useEffect(() => {

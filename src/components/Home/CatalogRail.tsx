@@ -10,6 +10,7 @@ interface CatalogRailProps {
   title: string;
   items: RailItem[];
   loading?: boolean;
+  priorityImages?: boolean;
   emptyHint?: string;
   onSelect: (item: RailItem) => void;
   onWatchTrailer?: (item: RailItem) => void;
@@ -23,9 +24,9 @@ const INITIAL_VISIBLE_CARDS = typeof window !== 'undefined'
   : 12;
 
 const SkeletonCard: React.FC = () => (
-  <div className="w-[180px] shrink-0">
-    <div className="aspect-[2/3] w-full rounded-xl kaiko-shimmer" />
-    <div className="mt-2 h-3 w-3/4 rounded-full kaiko-shimmer" />
+  <div className="w-[180px] shrink-0 xl:w-[192px]">
+    <div className="aspect-[2/3] w-full rounded-2xl border border-white/[0.06] kaiko-shimmer" />
+    <div className="mt-2 h-3 w-4/5 rounded-full kaiko-shimmer" />
     <div className="mt-1.5 h-2.5 w-1/2 rounded-full kaiko-shimmer" />
   </div>
 );
@@ -34,6 +35,7 @@ const CatalogRailImpl: React.FC<CatalogRailProps> = ({
   title,
   items,
   loading = false,
+  priorityImages = false,
   emptyHint,
   onSelect,
   onWatchTrailer,
@@ -101,6 +103,7 @@ const CatalogRailImpl: React.FC<CatalogRailProps> = ({
                 key={item.anilistId}
                 item={item}
                 showCatalogBadges
+                eagerImage={priorityImages && idx < 8}
                 ageRating={item.idMal != null ? ratings[item.idMal] : null}
                 ageRatingLoaded={item.idMal == null || Object.prototype.hasOwnProperty.call(ratings, item.idMal)}
                 badgeState={statusFor({

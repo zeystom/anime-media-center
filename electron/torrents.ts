@@ -22,6 +22,24 @@ interface CacheEntry {
 // Memory cache to accelerate recursive directory scanning
 const statusCache = new Map<string, CacheEntry>();
 
+// Recently exposed files from the built-in torrent engine (60s window) so
+// Windows NTFS metadata lag on freshly linked/copied files never produces a
+// false `isDownloading: true` status.
+const COMPLETED_GRACE_MS = 60_000;
+const recentlyCompletedFiles = new Map<string, number>();
+
+export function markFileDownloadCompleted(filePath: string): void {
+  if (!filePath || typeof filePath !== 'string') return;
+  const resolved = path.resolve(filePath).toLowerCase();
+  const now = Date.now();
+  recentlyCompletedFiles.set(resolved, now);
+  for (const [key, entry] of statusCache.entries()) {
+    if (path.resolve(key).toLowerCase() === resolved && entry.isDownloading) {
+      statusCache.delete(key);
+    }
+  }
+}
+
 const TEMP_COMPANION_EXTENSIONS = [
   '.!qb',
   '.!ut',
@@ -110,6 +128,20 @@ export function checkEpisodeDownloading(
 ): TorrentEpisodeStatus {
   const fileName = path.basename(fullPath).toLowerCase();
   const now = Date.now();
+
+  const normalizedPath = path.resolve(fullPath).toLowerCase();
+  const completedAt = recentlyCompletedFiles.get(normalizedPath);
+  if (completedAt !== undefined) {
+    if (now - completedAt < COMPLETED_GRACE_MS) {
+      if (stat.size >= 512 * 1024) {
+        const res: TorrentEpisodeStatus = { isDownloading: false };
+        statusCache.set(fullPath, { ...res, mtimeMs: stat.mtimeMs, size: stat.size, checkedAt: now });
+        return res;
+      }
+    } else {
+      recentlyCompletedFiles.delete(normalizedPath);
+    }
+  }
 
   // Cache lookup:
   // Only completed/ready files (isDownloading: false) are cached for fast library traversal.

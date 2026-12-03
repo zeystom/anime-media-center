@@ -21,6 +21,7 @@ import type { LocalBadgeState } from '../../hooks/useLocalStatus';
 import { useCardActions } from '../../contexts/CardActionsContext';
 import {
   buildHeroBannerCandidates,
+  getCachedResolvedHeroBanner,
   invalidateResolvedHeroBanner,
   prefetchHeroBanner,
   useResolvedHeroBanner,
@@ -44,6 +45,7 @@ import {
 } from '../../utils/trendingHero';
 import type { UpNextData } from './UpNextWidget';
 import { FadeImage, isFadeImageLoaded, preloadFadeImage } from '../common/FadeImage';
+import { hexToHue } from '../../utils/color';
 
 interface TrendingHeroCarouselProps {
   slides: HeroSlide<UpNextData>[];
@@ -260,6 +262,36 @@ interface EnrichedSlideDetails {
   season?: string | null;
   seasonYear?: number | null;
   format?: string | null;
+  coverColor?: string | null;
+}
+
+function mergeHeroArtwork(
+  existing: HeroBannerSources | undefined,
+  incoming: Partial<HeroBannerSources>,
+): HeroBannerSources {
+  return {
+    kitsuBannerUrl: existing?.kitsuBannerUrl ?? incoming.kitsuBannerUrl ?? null,
+    tvdbSeasonBannerUrl: existing?.tvdbSeasonBannerUrl ?? incoming.tvdbSeasonBannerUrl ?? null,
+    aniListBannerUrl: existing?.aniListBannerUrl ?? incoming.aniListBannerUrl ?? null,
+    bannerUrl: existing?.bannerUrl ?? incoming.bannerUrl ?? null,
+    fallbackBannerUrl: existing?.fallbackBannerUrl ?? incoming.fallbackBannerUrl ?? null,
+    logoUrl: existing?.logoUrl ?? incoming.logoUrl ?? null,
+    fallbackLogoUrl: existing?.fallbackLogoUrl ?? incoming.fallbackLogoUrl ?? null,
+    posterUrl: existing?.posterUrl ?? incoming.posterUrl ?? null,
+  };
+}
+
+function heroArtworkEqual(a: HeroBannerSources, b: HeroBannerSources): boolean {
+  return (
+    a.kitsuBannerUrl === b.kitsuBannerUrl &&
+    a.tvdbSeasonBannerUrl === b.tvdbSeasonBannerUrl &&
+    a.aniListBannerUrl === b.aniListBannerUrl &&
+    a.bannerUrl === b.bannerUrl &&
+    a.fallbackBannerUrl === b.fallbackBannerUrl &&
+    a.logoUrl === b.logoUrl &&
+    a.fallbackLogoUrl === b.fallbackLogoUrl &&
+    a.posterUrl === b.posterUrl
+  );
 }
 
 const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
@@ -423,30 +455,14 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
         result.tvdbSeasonBannerUrl ||
         result.aniListBannerUrl ||
         result.bannerUrl ||
-        result.fallbackBannerUrl
+        result.fallbackBannerUrl ||
+        result.logoUrl ||
+        result.fallbackLogoUrl
       ) {
         setArtworkById((prev) => {
           const existing = prev[upNextAnilistId];
-          const merged: HeroBannerSources = {
-            kitsuBannerUrl: existing?.kitsuBannerUrl ?? result.kitsuBannerUrl ?? null,
-            tvdbSeasonBannerUrl: existing?.tvdbSeasonBannerUrl ?? result.tvdbSeasonBannerUrl ?? null,
-            aniListBannerUrl: existing?.aniListBannerUrl ?? result.aniListBannerUrl ?? null,
-            bannerUrl: existing?.bannerUrl ?? result.bannerUrl ?? null,
-            fallbackBannerUrl: existing?.fallbackBannerUrl ?? result.fallbackBannerUrl ?? null,
-            logoUrl: existing?.logoUrl ?? result.logoUrl ?? null,
-            fallbackLogoUrl: existing?.fallbackLogoUrl ?? result.fallbackLogoUrl ?? null,
-            posterUrl: existing?.posterUrl ?? null,
-          };
-          if (
-            existing &&
-            existing.kitsuBannerUrl === merged.kitsuBannerUrl &&
-            existing.tvdbSeasonBannerUrl === merged.tvdbSeasonBannerUrl &&
-            existing.aniListBannerUrl === merged.aniListBannerUrl &&
-            existing.bannerUrl === merged.bannerUrl &&
-            existing.fallbackBannerUrl === merged.fallbackBannerUrl &&
-            existing.logoUrl === merged.logoUrl &&
-            existing.fallbackLogoUrl === merged.fallbackLogoUrl
-          ) {
+          const merged = mergeHeroArtwork(existing, result);
+          if (existing && heroArtworkEqual(existing, merged)) {
             return prev;
           }
           return { ...prev, [upNextAnilistId]: merged };
@@ -492,125 +508,155 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
   // Eagerly resolve & decode banners, clearlogos, dominant hues, titles, and
   // descriptions for ALL slides upfront (active slide first, remaining slides
   // immediately in parallel) so slide transitions have zero loading lag.
-  const warmSlideAssets = useCallback((slide: HeroSlide<UpNextData>): Promise<void> => {
+  const warmSlideAssets = useCallback((slide: HeroSlide<UpNextData>, options?: { forceRefresh?: boolean }): Promise<void> => {
     if (!slide || typeof window === 'undefined') return Promise.resolve();
+    const forceRefresh = Boolean(options?.forceRefresh);
     const existingTask = inFlightSlideWarmupRef.current.get(slide.key);
-    if (existingTask) return existingTask;
-    if (warmedSlideKeysRef.current.has(slide.key)) return Promise.resolve();
+    if (existingTask) {
+      if (!forceRefresh) return existingTask;
+      return existingTask.catch(() => {}).then(() => warmSlideAssets(slide, { forceRefresh: true }));
+    }
+    if (!forceRefresh && warmedSlideKeysRef.current.has(slide.key)) return Promise.resolve();
 
     const task = (async () => {
-      const api = window.electronAPI;
-      const id = slide.anilistId;
+      try {
+        const api = window.electronAPI;
+        const id = slide.anilistId;
 
-      if (id == null) {
-        if (slide.kind === 'upNext') {
-          const banner = slide.data.bannerUrl ?? null;
-          const poster = slide.data.posterUrl ?? null;
-          const thumb = slide.data.episode.kitsuThumbnail ?? null;
-          const primaryVisual = banner || poster || thumb;
-          await Promise.all([
-            banner ? preloadFadeImage(banner) : Promise.resolve(null),
-            poster ? preloadFadeImage(poster) : Promise.resolve(null),
-            thumb ? preloadFadeImage(thumb) : Promise.resolve(null),
-            primaryVisual ? warmArtworkHue(primaryVisual) : Promise.resolve(null),
-          ]);
-        }
-        warmedSlideKeysRef.current.add(slide.key);
-        return;
-      }
-
-      const rawBanner = slide.kind === 'upNext' ? slide.data.bannerUrl : slide.item.bannerUrl;
-      const rawPoster = slide.kind === 'upNext' ? slide.data.posterUrl : slide.item.posterUrl;
-      const rawThumb = slide.kind === 'upNext' ? slide.data.episode.kitsuThumbnail : null;
-
-      // 1. Metadata (description, rawTitle, synonyms, season, format) if missing
-      const needsDetails =
-        (slide.kind === 'upNext' || !cleanHeroSynopsis(slide.item.description) || !slide.item.rawTitle) &&
-        !enrichedDetailsByIdRef.current[id] &&
-        typeof api?.getCatalogDetails === 'function';
-      const detailsPromise = needsDetails
-        ? api!
-            .getCatalogDetails(id)
-            .then((details) => {
-              if (!details || !mountedRef.current) return;
-              const fallbackItem = slide.kind === 'trending' ? slide.item : null;
-              setEnrichedDetailsById((prev) => ({
-                ...prev,
-                [id]: {
-                  description: details.description ?? fallbackItem?.description ?? null,
-                  rawTitle: details.title ?? fallbackItem?.rawTitle,
-                  synonyms: Array.isArray(details.synonyms) ? details.synonyms : fallbackItem?.synonyms,
-                  season: details.season ?? fallbackItem?.season ?? null,
-                  seasonYear: details.seasonYear ?? details.startDate?.year ?? fallbackItem?.seasonYear ?? null,
-                  format: details.format ?? fallbackItem?.format ?? null,
-                },
-              }));
-            })
-            .catch(() => {})
-        : Promise.resolve();
-
-      // 2. Fast hero artwork sources (Kitsu / TVDB / Metahub backdrops + logos)
-      let artwork: HeroBannerSources | null = artworkByIdRef.current[id] ?? null;
-      if (!artwork && typeof api?.getFastHeroBannerSources === 'function') {
-        try {
-          artwork = await api.getFastHeroBannerSources(id);
-          if (artwork && mountedRef.current) {
-            setArtworkById((prev) => (prev[id] ? prev : { ...prev, [id]: artwork! }));
+        if (id == null) {
+          if (slide.kind === 'upNext') {
+            const banner = slide.data.bannerUrl ?? null;
+            const poster = slide.data.posterUrl ?? null;
+            const thumb = slide.data.episode.kitsuThumbnail ?? null;
+            const primaryVisual = banner || poster || thumb;
+            await Promise.all([
+              banner ? preloadFadeImage(banner) : Promise.resolve(null),
+              poster ? preloadFadeImage(poster) : Promise.resolve(null),
+              thumb ? preloadFadeImage(thumb) : Promise.resolve(null),
+              primaryVisual ? warmArtworkHue(primaryVisual) : Promise.resolve(null),
+            ]);
           }
-        } catch {}
-      }
-      if (mountedRef.current) {
-        setSettledIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
-      }
+          warmedSlideKeysRef.current.add(slide.key);
+          return;
+        }
 
-      // 3. Resolve best HD widescreen banner, preload + decode image, & warm hue
-      const candidates = buildHeroBannerCandidates(
-        [
-          artwork?.kitsuBannerUrl,
-          artwork?.tvdbSeasonBannerUrl,
-          artwork?.aniListBannerUrl,
-          rawBanner,
-        ],
-        [artwork?.bannerUrl, artwork?.fallbackBannerUrl],
-      );
-      const winnerPromise = prefetchHeroBanner(id, candidates)
-        .then(async (winner) => {
-          const primaryVisual = winner || rawPoster || rawThumb || null;
-          await Promise.all([
-            winner ? preloadFadeImage(winner) : Promise.resolve(null),
-            rawPoster ? preloadFadeImage(rawPoster) : Promise.resolve(null),
-            rawThumb ? preloadFadeImage(rawThumb) : Promise.resolve(null),
-            primaryVisual ? warmArtworkHue(primaryVisual) : Promise.resolve(null),
-          ]);
-        })
-        .catch(() => {});
+        const rawBanner = slide.kind === 'upNext' ? slide.data.bannerUrl : slide.item.bannerUrl;
+        const rawPoster = slide.kind === 'upNext' ? slide.data.posterUrl : slide.item.posterUrl;
+        const rawThumb = slide.kind === 'upNext' ? slide.data.episode.kitsuThumbnail : null;
+        const knownCoverHue = hexToHue(slide.kind === 'trending' ? slide.item.coverColor : null);
 
-      // 4. Verify clearlogo aspect ratio & pre-decode logo image upfront
-      const logoPromise = (async () => {
-        if (resolvedLogoByIdRef.current[id]) return;
-        const logoCandidates = [artwork?.logoUrl, artwork?.fallbackLogoUrl].filter(
-          (u): u is string => typeof u === 'string' && u.trim().length > 0,
+        // 1. Metadata (description, rawTitle, synonyms, season, format) if missing
+        const needsDetails =
+          (slide.kind === 'upNext' || !cleanHeroSynopsis(slide.item.description) || !slide.item.rawTitle) &&
+          !enrichedDetailsByIdRef.current[id] &&
+          typeof api?.getCatalogDetails === 'function';
+        const detailsPromise = needsDetails
+          ? api!
+              .getCatalogDetails(id)
+              .then((details) => {
+                if (!details || !mountedRef.current) return;
+                const fallbackItem = slide.kind === 'trending' ? slide.item : null;
+                setEnrichedDetailsById((prev) => ({
+                  ...prev,
+                  [id]: {
+                    description: details.description ?? fallbackItem?.description ?? null,
+                    rawTitle: details.title ?? fallbackItem?.rawTitle,
+                    synonyms: Array.isArray(details.synonyms) ? details.synonyms : fallbackItem?.synonyms,
+                    season: details.season ?? fallbackItem?.season ?? null,
+                    seasonYear: details.seasonYear ?? details.startDate?.year ?? fallbackItem?.seasonYear ?? null,
+                    format: details.format ?? fallbackItem?.format ?? null,
+                    coverColor: details.coverColor ?? fallbackItem?.coverColor ?? null,
+                  },
+                }));
+              })
+              .catch(() => {})
+          : Promise.resolve();
+
+        // 2. Fast hero artwork sources (Kitsu / TVDB / Metahub backdrops + logos)
+        let artwork: HeroBannerSources | null = artworkByIdRef.current[id] ?? null;
+        const needsArtworkFetch =
+          forceRefresh ||
+          !artwork ||
+          (!artwork.bannerUrl && !artwork.kitsuBannerUrl && !artwork.tvdbSeasonBannerUrl && !artwork.logoUrl);
+        if (needsArtworkFetch && typeof api?.getFastHeroBannerSources === 'function') {
+          try {
+            const fetched = await api.getFastHeroBannerSources(id);
+            if (fetched) {
+              artwork = mergeHeroArtwork(artworkByIdRef.current[id], fetched);
+              if (mountedRef.current) {
+                setArtworkById((prev) => {
+                  const current = prev[id];
+                  const next = mergeHeroArtwork(current, fetched);
+                  if (current && heroArtworkEqual(current, next)) return prev;
+                  return { ...prev, [id]: next };
+                });
+              }
+            }
+          } catch {}
+        }
+        if (mountedRef.current) {
+          setSettledIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+        }
+
+        // 3. Resolve best HD widescreen banner, preload + decode image, & warm hue
+        const candidates = buildHeroBannerCandidates(
+          [
+            artwork?.kitsuBannerUrl,
+            artwork?.tvdbSeasonBannerUrl,
+            artwork?.aniListBannerUrl,
+            rawBanner,
+          ],
+          [artwork?.bannerUrl, artwork?.fallbackBannerUrl],
         );
-        let chosenLogo: string | null = null;
-        for (const candidateUrl of logoCandidates) {
-          const ok = await probeClearLogoUrl(candidateUrl);
-          if (ok) {
-            chosenLogo = candidateUrl;
-            break;
-          }
-        }
-        if (mountedRef.current && chosenLogo) {
-          setResolvedLogoById((prev) => (prev[id] ? prev : { ...prev, [id]: chosenLogo }));
-        } else if (mountedRef.current && !(id in resolvedLogoByIdRef.current)) {
-          setResolvedLogoById((prev) => (id in prev ? prev : { ...prev, [id]: null }));
-        }
-      })();
+        const winnerPromise = prefetchHeroBanner(id, candidates)
+          .then(async (winner) => {
+            const hueSource = rawPoster || rawThumb || winner || null;
+            await Promise.all([
+              winner ? preloadFadeImage(winner) : Promise.resolve(null),
+              rawPoster ? preloadFadeImage(rawPoster) : Promise.resolve(null),
+              rawThumb ? preloadFadeImage(rawThumb) : Promise.resolve(null),
+              knownCoverHue == null && hueSource ? warmArtworkHue(hueSource) : Promise.resolve(null),
+            ]);
+          })
+          .catch(() => {});
 
-      await Promise.all([detailsPromise, winnerPromise, logoPromise]);
-      warmedSlideKeysRef.current.add(slide.key);
-    })().finally(() => {
-      inFlightSlideWarmupRef.current.delete(slide.key);
-    });
+        // 4. Verify clearlogo aspect ratio & pre-decode logo image upfront
+        const logoPromise = (async () => {
+          if (resolvedLogoByIdRef.current[id]) return;
+          const logoCandidates = [artwork?.logoUrl, artwork?.fallbackLogoUrl].filter(
+            (u): u is string => typeof u === 'string' && u.trim().length > 0,
+          );
+          let chosenLogo: string | null = null;
+          for (const candidateUrl of logoCandidates) {
+            const ok = await probeClearLogoUrl(candidateUrl);
+            if (ok) {
+              chosenLogo = candidateUrl;
+              break;
+            }
+          }
+          if (mountedRef.current && chosenLogo) {
+            setResolvedLogoById((prev) => (prev[id] ? prev : { ...prev, [id]: chosenLogo }));
+          } else if (mountedRef.current && !(id in resolvedLogoByIdRef.current)) {
+            setResolvedLogoById((prev) => (id in prev ? prev : { ...prev, [id]: null }));
+          }
+        })();
+
+        await Promise.all([detailsPromise, winnerPromise, logoPromise]);
+        const hasArtworkSource = Boolean(
+          artwork?.kitsuBannerUrl ||
+            artwork?.tvdbSeasonBannerUrl ||
+            artwork?.bannerUrl ||
+            artwork?.fallbackBannerUrl ||
+            artwork?.logoUrl ||
+            artwork?.fallbackLogoUrl,
+        );
+        if (hasArtworkSource || forceRefresh) {
+          warmedSlideKeysRef.current.add(slide.key);
+        }
+      } finally {
+        inFlightSlideWarmupRef.current.delete(slide.key);
+      }
+    })();
 
     inFlightSlideWarmupRef.current.set(slide.key, task);
     return task;
@@ -621,20 +667,63 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
   useEffect(() => {
     if (slides.length === 0) return;
     let cancelled = false;
-    const startIdx = Math.min(safeIndexRef.current, slides.length - 1);
-    const ordered = slides.map((_, offset) => slides[(startIdx + offset) % slides.length]);
+    const currentIdx = Math.min(safeIndex, slides.length - 1);
+    const seenIndices = new Set<number>();
+    const priorityIndices: number[] = [];
+    const pushIdx = (idx: number) => {
+      const wrapped = ((idx % slides.length) + slides.length) % slides.length;
+      if (!seenIndices.has(wrapped)) {
+        seenIndices.add(wrapped);
+        priorityIndices.push(wrapped);
+      }
+    };
+    // Active -> Next -> Prev -> remaining slides sequentially.
+    pushIdx(currentIdx);
+    pushIdx(currentIdx + 1);
+    pushIdx(currentIdx - 1);
+    for (let offset = 2; offset < slides.length; offset++) {
+      pushIdx(currentIdx + offset);
+    }
 
     void (async () => {
-      // Prioritize the currently visible slide first so cold startup is fast,
-      // then immediately preload every remaining slide in parallel.
-      await warmSlideAssets(ordered[0]);
-      if (cancelled || ordered.length <= 1) return;
-      await Promise.all(ordered.slice(1).map((slide) => warmSlideAssets(slide)));
+      for (let step = 0; step < priorityIndices.length; step++) {
+        if (cancelled) return;
+        const targetSlide = slides[priorityIndices[step]];
+        await warmSlideAssets(targetSlide);
+        if (cancelled) return;
+        if (step >= 2 && step + 1 < priorityIndices.length) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 160));
+        }
+      }
     })();
 
     return () => {
       cancelled = true;
     };
+  }, [slidesSignature, safeIndex, slides, warmSlideAssets]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.electronAPI?.onFribbReady || slides.length === 0) return;
+    const unsubscribe = window.electronAPI.onFribbReady(() => {
+      if (!mountedRef.current) return;
+      const startIdx = Math.min(safeIndexRef.current, slides.length - 1);
+      const ordered: HeroSlide<UpNextData>[] = [];
+      for (let offset = 0; offset < slides.length; offset++) {
+        ordered.push(slides[(startIdx + offset) % slides.length]);
+      }
+      void (async () => {
+        for (const targetSlide of ordered) {
+          if (!mountedRef.current) return;
+          if (targetSlide.anilistId == null) continue;
+          const needsBannerUpgrade = !getCachedResolvedHeroBanner(targetSlide.anilistId);
+          const needsLogoUpgrade = !resolvedLogoByIdRef.current[targetSlide.anilistId];
+          if (!needsBannerUpgrade && !needsLogoUpgrade) continue;
+          warmedSlideKeysRef.current.delete(targetSlide.key);
+          await warmSlideAssets(targetSlide, { forceRefresh: true });
+        }
+      })();
+    });
+    return unsubscribe;
   }, [slidesSignature, slides, warmSlideAssets]);
 
   const activeSlideKey = activeSlide?.key ?? null;
@@ -735,17 +824,27 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
     );
   }, [activeSlide, activeEnriched, titleLanguage]);
 
+  const activeCoverColor =
+    activeSlide?.kind === 'trending'
+      ? (activeEnriched?.coverColor ?? activeSlide.item.coverColor ?? null)
+      : null;
+  const coverHue = useMemo(() => hexToHue(activeCoverColor), [activeCoverColor]);
+
   const fallbackHue = useMemo(
     () => computeFallbackHue(`${activeAnilistId ?? activeSlideKey ?? ''}:${displayTitle}`),
     [activeAnilistId, activeSlideKey, displayTitle],
   );
   const cachedSourceHue =
-    (activeBannerUrl && hueByUrlCache.has(activeBannerUrl) ? hueByUrlCache.get(activeBannerUrl) : undefined) ??
-    (posterSrc && hueByUrlCache.has(posterSrc) ? hueByUrlCache.get(posterSrc) : undefined);
-  const themeHue = cachedSourceHue ?? artworkHue ?? fallbackHue;
+    (posterSrc && hueByUrlCache.has(posterSrc) ? hueByUrlCache.get(posterSrc) : undefined) ??
+    (activeBannerUrl && hueByUrlCache.has(activeBannerUrl) ? hueByUrlCache.get(activeBannerUrl) : undefined);
+  const themeHue = coverHue ?? cachedSourceHue ?? artworkHue ?? fallbackHue;
 
   useEffect(() => {
-    const source = activeBannerUrl || posterSrc;
+    if (coverHue != null) {
+      setArtworkHue(null);
+      return;
+    }
+    const source = posterSrc || activeBannerUrl;
     if (!source || typeof Image === 'undefined') {
       setArtworkHue(null);
       return;
@@ -762,7 +861,7 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeBannerUrl, posterSrc]);
+  }, [coverHue, activeBannerUrl, posterSrc]);
 
   const synopsis = useMemo(() => {
     if (!activeSlide) return null;
@@ -1006,12 +1105,27 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
       }
       return;
     }
+    let cancelled = false;
     startedAtRef.current = Date.now();
     const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const nextSlide = slides[(safeIndexRef.current + 1) % slides.length];
+      if (nextSlide && !warmedSlideKeysRef.current.has(nextSlide.key)) {
+        void Promise.race([
+          warmSlideAssets(nextSlide),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 3500)),
+        ]).then(() => {
+          if (!cancelled) goNextAutoRef.current();
+        });
+        return;
+      }
       goNextAutoRef.current();
     }, Math.max(80, remainingMsRef.current));
-    return () => window.clearTimeout(timer);
-  }, [paused, activeSlide, cycleGen, slides.length]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [paused, activeSlide, cycleGen, slides, warmSlideAssets]);
 
   const motionCustom = useMemo<HeroMotionCustom>(
     () => ({ dir: slideDirection, reduced: prefersReducedMotion }),
@@ -1204,37 +1318,51 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
       >
         {/* Full-bleed backdrop artwork dissolved smoothly into --bg-void */}
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
-          {posterSrc && !(bannerLoaded && activeBannerUrl) && (
-            <FadeImage
-              key={`poster-${activeSlide.key}-${posterSrc}`}
-              src={posterSrc}
-              alt=""
-              aria-hidden
-              loading="eager"
-              decoding="async"
-              onError={() =>
-                setFailedPosterKeys((prev) => ({
-                  ...prev,
-                  [`${activeSlide.key}:${posterSrc}`]: true,
-                }))
-              }
-              loadedClassName="opacity-30"
-              fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
-              className="home-hero-art pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover object-[center_14%] blur-2xl saturate-[1.2] select-none transform-gpu"
-            />
-          )}
           <AnimatePresence mode="sync" custom={motionCustom} initial={false}>
-            {activeBannerUrl && (
-              <motion.div
-                key={`${activeSlide.key}:${activeBannerUrl}`}
-                custom={motionCustom}
-                variants={backdropVariants}
-                initial="enter"
-                animate="center"
-                exit="exit"
-                className="absolute inset-0 will-change-transform transform-gpu"
-              >
+            <motion.div
+              key={activeSlide.key}
+              custom={motionCustom}
+              variants={backdropVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              className="absolute inset-0 will-change-transform transform-gpu"
+            >
+              {!(bannerLoaded && activeBannerUrl) && (
+                <>
+                  <div
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background: activeCoverColor
+                        ? `radial-gradient(ellipse at 72% 28%, ${activeCoverColor}44, transparent 62%), radial-gradient(ellipse at 24% 82%, hsla(${themeHue}, 75%, 36%, 0.25), transparent 60%)`
+                        : `radial-gradient(ellipse at 72% 28%, hsla(${themeHue}, 75%, 42%, 0.28), transparent 62%)`,
+                    }}
+                  />
+                  {posterSrc && (
+                    <FadeImage
+                      key={`poster-${activeSlide.key}-${posterSrc}`}
+                      src={posterSrc}
+                      alt=""
+                      aria-hidden
+                      loading="eager"
+                      decoding="async"
+                      onError={() =>
+                        setFailedPosterKeys((prev) => ({
+                          ...prev,
+                          [`${activeSlide.key}:${posterSrc}`]: true,
+                        }))
+                      }
+                      loadedClassName="opacity-35"
+                      fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
+                      className="home-hero-art pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover object-[center_14%] blur-2xl saturate-[1.2] select-none transform-gpu"
+                    />
+                  )}
+                </>
+              )}
+              {activeBannerUrl && (
                 <FadeImage
+                  key={activeBannerUrl}
                   src={activeBannerUrl}
                   alt=""
                   aria-hidden
@@ -1250,8 +1378,8 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
                   }}
                   className="home-hero-art pointer-events-none absolute inset-0 h-full w-full origin-[center_20%] object-cover object-[center_14%] saturate-[1.18] group-hover:scale-[1.02] select-none"
                 />
-              </motion.div>
-            )}
+              )}
+            </motion.div>
           </AnimatePresence>
         </div>
 
@@ -1631,6 +1759,8 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
                         aria-label={`Slide ${idx + 1}: ${slideTitle}`}
                         title={slideTitle}
                         onMouseDown={(e) => e.preventDefault()}
+                        onMouseEnter={() => void warmSlideAssets(slide)}
+                        onFocus={() => void warmSlideAssets(slide)}
                         onClick={() => selectSlide(idx)}
                         className="group/seg relative flex h-7 items-center py-2 outline-none focus:outline-none focus-visible:outline-none"
                       >
@@ -1667,6 +1797,14 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => {
+                      const prevSlide = slides[(safeIndex - 1 + slides.length) % slides.length];
+                      if (prevSlide) void warmSlideAssets(prevSlide);
+                    }}
+                    onFocus={() => {
+                      const prevSlide = slides[(safeIndex - 1 + slides.length) % slides.length];
+                      if (prevSlide) void warmSlideAssets(prevSlide);
+                    }}
                     onClick={goPrev}
                     aria-label="Previous slide"
                     title="Previous slide"
@@ -1678,6 +1816,14 @@ const TrendingHeroCarouselImpl: React.FC<TrendingHeroCarouselProps> = ({
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => {
+                      const nextSlide = slides[(safeIndex + 1) % slides.length];
+                      if (nextSlide) void warmSlideAssets(nextSlide);
+                    }}
+                    onFocus={() => {
+                      const nextSlide = slides[(safeIndex + 1) % slides.length];
+                      if (nextSlide) void warmSlideAssets(nextSlide);
+                    }}
                     onClick={goNext}
                     aria-label="Next slide"
                     title="Next slide"

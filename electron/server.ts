@@ -125,6 +125,9 @@ function isAllowedFilePath(targetPath: string): boolean {
   if (settings.defaultLibraryRoot) {
     roots.push(settings.defaultLibraryRoot);
   }
+  if (settings.downloadTargetFolder) {
+    roots.push(settings.downloadTargetFolder);
+  }
   // Also allow thumbnail directory for /thumb
   const thumbDir = storage.getThumbnailDir();
   roots.push(thumbDir);

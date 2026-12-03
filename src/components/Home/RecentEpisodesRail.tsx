@@ -84,7 +84,13 @@ const RecentEpisodesRailImpl: React.FC<RecentEpisodesRailProps> = ({ folders, hi
     if (hits.size > 0) {
       setRemoteMeta((prev) => {
         const merged = new Map(prev);
-        for (const [key, value] of hits) merged.set(key, value);
+        for (const [key, value] of hits) {
+          const existing = merged.get(key);
+          merged.set(key, {
+            title: value.title || existing?.title || null,
+            thumbnailUrl: value.thumbnailUrl || existing?.thumbnailUrl || null,
+          });
+        }
         return merged;
       });
     }
@@ -109,17 +115,28 @@ const RecentEpisodesRailImpl: React.FC<RecentEpisodesRailProps> = ({ folders, hi
     lastSignatureRef.current = signature;
     const api = window.electronAPI;
     if (!api?.getRemoteEpisodes || wanted.size === 0) return;
-    for (const [anilistId] of wanted) {
-      if (enrichedIdsRef.current.has(anilistId) || pendingIdsRef.current.has(anilistId)) continue;
-      pendingIdsRef.current.add(anilistId);
-      void api.getRemoteEpisodes(anilistId)
-        .then((result) => {
+    const queue = Array.from(wanted.keys()).filter(
+      (anilistId) => !enrichedIdsRef.current.has(anilistId) && !pendingIdsRef.current.has(anilistId),
+    );
+    if (queue.length === 0) return;
+    const workerCount = Math.min(2, queue.length);
+    const runWorker = async () => {
+      while (queue.length > 0) {
+        const anilistId = queue.shift();
+        if (anilistId == null) break;
+        if (enrichedIdsRef.current.has(anilistId) || pendingIdsRef.current.has(anilistId)) continue;
+        pendingIdsRef.current.add(anilistId);
+        try {
+          const result = await api.getRemoteEpisodes(anilistId);
           applyRemoteEpisodes(anilistId, result);
-        })
-        .catch(() => {})
-        .finally(() => {
+        } catch {
+        } finally {
           pendingIdsRef.current.delete(anilistId);
-        });
+        }
+      }
+    };
+    for (let i = 0; i < workerCount; i++) {
+      void runWorker();
     }
   }, [recent, applyRemoteEpisodes]);
   // The episodes pipeline may answer the first request with a fast placeholder

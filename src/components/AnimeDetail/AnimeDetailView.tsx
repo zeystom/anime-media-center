@@ -8,9 +8,10 @@
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, ArrowDownToLine, ArrowUpRight, Bell, BellRing, Building2, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Compass, Copy, Download, EyeOff, Film, HardDrive, Heart, Play, Plus, Search, Star, Trash2, Volume2, Wand2, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, ArrowUpRight, Bell, BellRing, Building2, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Compass, Copy, Download, EyeOff, Film, HardDrive, Heart, Play, Plus, RotateCw, Search, Star, Trash2, Volume2, Wand2, X } from 'lucide-react'
 import { DownloadFolderMenu } from '../common/DownloadFolderMenu'
 import { FadeImage } from '../common/FadeImage'
+import { hexToHue } from '../../utils/color'
 import type { TrailerModalTarget } from '../common/TrailerModal'
 import type {
   AnimeFolder,
@@ -50,6 +51,7 @@ import {
   type QueuedEpisodeDownload,
 } from '../../utils/releaseSelection'
 import { buildHeroBannerCandidates, invalidateResolvedHeroBanner, useResolvedHeroBanner } from '../../utils/heroBanner'
+import { cancelHoverDetailPrefetch, scheduleHoverDetailPrefetch } from '../../utils/hoverPrefetch'
 // CRITICAL: import the wasm-free regex engine directly — never from
 // ../../lib/releaseParser/index.ts, which pulls native/wasm deps unsuitable
 // for the renderer process.
@@ -120,6 +122,35 @@ interface MergedEpisodeRow {
   num: number
   local?: Episode
   remote?: RemoteEpisodeInfo
+}
+
+function mergeRemoteEpisodesMonotonic(
+  prev: RemoteEpisodeInfo[],
+  incoming: RemoteEpisodeInfo[],
+): RemoteEpisodeInfo[] {
+  if (incoming.length === 0) return prev
+  if (prev.length === 0) return incoming
+  const byNumber = new Map<number, RemoteEpisodeInfo>()
+  for (const ep of prev) {
+    byNumber.set(ep.number, ep)
+  }
+  for (const ep of incoming) {
+    const existing = byNumber.get(ep.number)
+    if (!existing) {
+      byNumber.set(ep.number, ep)
+      continue
+    }
+    const synopsis = ep.synopsis ?? existing.synopsis
+    byNumber.set(ep.number, {
+      number: ep.number,
+      title: ep.title || existing.title || null,
+      ...(synopsis !== undefined ? { synopsis } : {}),
+      thumbnailUrl: ep.thumbnailUrl || existing.thumbnailUrl || null,
+      airDate: ep.airDate || existing.airDate || null,
+      runtime: ep.runtime ?? existing.runtime ?? null,
+    })
+  }
+  return Array.from(byNumber.values()).sort((a, b) => a.number - b.number)
 }
 
 // Episode grid page size: divides evenly into both 4-col and 5-col grids.
@@ -287,7 +318,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
   const [remoteArtworkState, setRemoteArtworkState] = useState<{ id: number | null } & CachedRemoteArtwork>({ id: null, ...EMPTY_REMOTE_ARTWORK })
   const [copiedTitleText, setCopiedTitleText] = useState<string | null>(null)
   const copyResetTimerRef = useRef<number | null>(null)
-  const relatedWarmTimerRef = useRef<number | null>(null)
+  const activeAnilistIdRef = useRef<number | null>(null)
   const [remoteEpisodesLoading, setRemoteEpisodesLoading] = useState(false)
   const [settledBannerAnimeId, setSettledBannerAnimeId] = useState<number | null>(null)
   const [detailsLoading, setDetailsLoading] = useState(false)
@@ -429,6 +460,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
 
   // Remote details + episode metadata for the resolved AniList id.
   useEffect(() => {
+    activeAnilistIdRef.current = anilistId
     if (anilistId == null) {
       setDetails(null)
       setRelatedTitles([])
@@ -509,8 +541,11 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       })
       void api.getRemoteEpisodes(anilistId).then((result) => {
         if (cancelled) return
-        setRemoteEpisodes(Array.isArray(result?.episodes) ? result.episodes : [])
-        setRemoteAiredThrough(typeof result?.airedThrough === 'number' ? result.airedThrough : null)
+        const incoming = Array.isArray(result?.episodes) ? result.episodes : []
+        if (incoming.length > 0) {
+          setRemoteEpisodes((prev) => mergeRemoteEpisodesMonotonic(prev, incoming))
+        }
+        setRemoteAiredThrough((prev) => (typeof result?.airedThrough === 'number' ? result.airedThrough : prev))
         applyArtwork(result)
       }).catch((error) => {
         console.warn('[Anime overview] Episode metadata failed:', error)
@@ -525,8 +560,11 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       // in place so titles/thumbnails pop in without blocking the page.
       unsubscribeUpdates = api.onRemoteEpisodesUpdated?.((updatedId, result) => {
         if (cancelled || updatedId !== anilistId || !result) return
-        setRemoteEpisodes(Array.isArray(result.episodes) ? result.episodes : [])
-        setRemoteAiredThrough(typeof result.airedThrough === 'number' ? result.airedThrough : null)
+        const incoming = Array.isArray(result.episodes) ? result.episodes : []
+        if (incoming.length > 0) {
+          setRemoteEpisodes((prev) => mergeRemoteEpisodesMonotonic(prev, incoming))
+        }
+        setRemoteAiredThrough((prev) => (typeof result?.airedThrough === 'number' ? result.airedThrough : prev))
         applyArtwork(result)
       })
       void api.getCatalogFranchise(anilistId).then((result) => {
@@ -565,6 +603,36 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       if (copyResetTimerRef.current != null) window.clearTimeout(copyResetTimerRef.current)
     }
   }, [])
+
+  const handleRetryRelated = () => {
+    const targetId = anilistId
+    const api = window.electronAPI
+    if (targetId == null || !api || relatedLoading) return
+    setRelatedLoading(true)
+    const tasks: Promise<unknown>[] = [
+      api.getCatalogFranchise(targetId).then((result) => {
+        if (activeAnilistIdRef.current === targetId) {
+          setRelatedTitles(Array.isArray(result) ? result : [])
+        }
+      }).catch((error) => {
+        console.warn('[Anime overview] Related titles retry failed:', error)
+      }),
+    ]
+    if (!franchiseSeasonInfo && api.getCatalogFranchiseSeasons) {
+      tasks.push(
+        api.getCatalogFranchiseSeasons(targetId).then((result) => {
+          if (activeAnilistIdRef.current === targetId) {
+            setFranchiseSeasonInfo(result ?? null)
+          }
+        }).catch(() => {}),
+      )
+    }
+    void Promise.all(tasks).finally(() => {
+      if (activeAnilistIdRef.current === targetId) {
+        setRelatedLoading(false)
+      }
+    })
+  }
 
   const handleCopyTitle = (text: string, label: string) => {
     const clean = text.trim()
@@ -619,12 +687,13 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       : fallbackTitle
 
     const secondaryTitles: string[] = []
-    if (details?.title) {
+    const titleSource = details?.title ?? railItem?.rawTitle ?? null
+    if (titleSource) {
       const ordered = titlePreference === 'english'
-        ? [details.title.romaji, details.title.native]
+        ? [titleSource.romaji, titleSource.native]
         : titlePreference === 'romaji'
-          ? [details.title.english, details.title.native]
-          : [details.title.english, details.title.romaji]
+          ? [titleSource.english, titleSource.native]
+          : [titleSource.english, titleSource.romaji]
       const seen = new Set<string>([title.trim().toLowerCase()])
       for (const candidate of ordered) {
         const clean = candidate?.trim()
@@ -671,21 +740,26 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
       season: details?.season ?? railItem?.season ?? null,
       seasonYear: details?.seasonYear ?? railItem?.seasonYear ?? null,
       nextAiringEpisodeNumber: details?.nextAiringEpisode?.episode ?? railItem?.airingEpisode ?? null,
-      genres: details?.genres ?? localFolder?.genres ?? [],
+      genres: details?.genres ?? (railItem?.genres && railItem.genres.length > 0 ? railItem.genres : undefined) ?? localFolder?.genres ?? [],
       studios,
       tagDetails: details?.tagDetails ?? (details?.tags?.map((name) => ({ name, rank: null, isSpoiler: false, category: null })) ?? []),
-      description: stripHtml(details?.description ?? localFolder?.synopsis ?? null),
+      description: stripHtml(details?.description ?? railItem?.description ?? localFolder?.synopsis ?? null),
       idMal: details?.idMal ?? railItem?.idMal ?? entryIdMal ?? null,
     }
   }, [details, railItem, localFolder, activeBannerUrl, resolvedRemoteArtwork, entryIdMal, settings?.animeTitleLanguage])
   const posterAspectRatio = posterAspect?.url === hero.posterUrl ? posterAspect.ratio : 2 / 3
+  const coverHue = useMemo(
+    () => hexToHue(details?.coverColor ?? railItem?.coverColor),
+    [details?.coverColor, railItem?.coverColor],
+  )
+  const episodeAccentColor = details?.coverColor ?? railItem?.coverColor ?? null
 
-  // Read a tiny downsample of the banner when the image host permits canvas
-  // access. If it does not, the deterministic title hue below remains the
-  // fallback and the actual banner still renders normally.
+  // Read a tiny downsample of the poster/banner when AniList coverColor is absent
+  // and the image host permits canvas access.
   useEffect(() => {
     setArtworkHue(null)
-    const source = hero.bannerUrl || hero.posterUrl
+    if (coverHue != null) return
+    const source = hero.posterUrl || hero.bannerUrl
     if (!source) return
     let cancelled = false
     const image = new Image()
@@ -721,7 +795,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     }
     image.src = source
     return () => { cancelled = true }
-  }, [hero.bannerUrl, hero.posterUrl])
+  }, [coverHue, hero.posterUrl, hero.bannerUrl])
 
   // Give each title a stable accent so the detail page borrows its own
   // atmosphere instead of using the same violet treatment for every anime.
@@ -731,7 +805,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     for (let i = 0; i < seed.length; i++) hash = Math.imul(hash ^ seed.charCodeAt(i), 16777619)
     return (hash >>> 0) % 360
   }, [anilistId, hero.title])
-  const themeHue = artworkHue ?? animeHue
+  const themeHue = coverHue ?? artworkHue ?? animeHue
   const animeThemeStyle = {
     '--anime-hue': themeHue,
       '--anime-accent': `hsl(${themeHue} 78% 62%)`,
@@ -799,10 +873,6 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
     setPosterBgFailed(false)
     setPosterFailed(false)
   }, [hero.posterUrl])
-
-  useEffect(() => () => {
-    if (relatedWarmTimerRef.current != null) window.clearTimeout(relatedWarmTimerRef.current)
-  }, [])
 
   const episodeTotal = hero.episodesCount ?? Math.max(
     hero.totalEpisodes,
@@ -1821,6 +1891,7 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
         aria-hidden
         className="pointer-events-none absolute inset-x-0 top-0 z-0 h-[950px] overflow-hidden transform-gpu"
         style={{
+          background: `radial-gradient(ellipse 68% 72% at 72% 24%, hsla(${themeHue}, 65%, 36%, 0.22), transparent 72%)`,
           maskImage: 'linear-gradient(to bottom, black 20%, transparent 100%)',
           WebkitMaskImage: 'linear-gradient(to bottom, black 20%, transparent 100%)',
         }}
@@ -1882,9 +1953,9 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               loadedClassName="opacity-85"
               fadeClassName="transition-opacity duration-500 ease-out motion-reduce:transition-none"
               onError={() => {
-              invalidateResolvedHeroBanner(anilistId, hero.bannerUrl)
-              setBannerFailed(true)
-            }}
+                invalidateResolvedHeroBanner(anilistId, hero.bannerUrl)
+                setBannerFailed(true)
+              }}
               className="absolute inset-0 h-full w-full object-cover object-[center_28%] saturate-[1.15]"
             />
           ) : bannerReady && hero.posterUrl && !posterBgFailed ? (
@@ -3055,6 +3126,9 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                     isFeatureFilm={isFeatureFilm}
                     thumbnailUrl={thumbnail}
                     fallbackThumbnailUrl={local?.thumbnailUrl}
+                    accentColor={episodeAccentColor}
+                    accentHue={themeHue}
+                    metadataLoading={remoteEpisodesLoading && !unaired}
                     airDate={row.remote?.airDate ?? null}
                     local={local}
                     // When release search is available, fileless rows get an
@@ -3154,7 +3228,19 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
             <h2 className="text-xl font-black text-white">Related</h2>
             <p className="mt-1 text-xs text-zinc-500">Seasons and other entries in this franchise</p>
           </div>
-          {orderedRelated.length > 0 && <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-zinc-400">{orderedRelated.length} titles</span>}
+          <div className="flex items-center gap-2">
+            {!relatedLoading && relatedTitles.length === 0 && anilistId != null && (
+              <button
+                type="button"
+                onClick={handleRetryRelated}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-semibold text-zinc-300 transition hover:border-violet-400/50 hover:bg-violet-500/15 hover:text-white"
+              >
+                <RotateCw className="h-3 w-3" />
+                <span>Retry</span>
+              </button>
+            )}
+            {orderedRelated.length > 0 && <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-zinc-400">{orderedRelated.length} titles</span>}
+          </div>
         </div>
         {relatedLoading ? (
           <div
@@ -3188,7 +3274,10 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
               const isCurrent = item.anilistId === details?.anilistId
               const card = (
                 <>
-                  <div className="relative aspect-[2/3] overflow-hidden bg-zinc-950">
+                  <div
+                    className="relative aspect-[2/3] overflow-hidden bg-zinc-950"
+                    style={item.coverColor ? { backgroundColor: `${item.coverColor}2e` } : undefined}
+                  >
                     {item.posterUrl ? <FadeImage src={item.posterUrl} alt="" loading="lazy" className="h-full w-full object-cover group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-xs text-zinc-600">No poster</div>}
                     <span className={`absolute left-2 top-2 rounded-md border px-2 py-1 text-[9px] font-bold uppercase tracking-wide ${isCurrent ? 'border-violet-300/40 bg-violet-500/80 text-white' : 'border-black/20 bg-black/75 text-violet-100'}`}>{item.relationType.replace(/_/g, ' ')}</span>
                     {onWatchTrailer && (
@@ -3212,7 +3301,9 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                     )}
                   </div>
                   <div className="p-2.5">
-                    <p className="line-clamp-2 min-h-9 text-xs font-semibold text-zinc-100">{title}</p>
+                    <div className="min-h-8">
+                      <p className="line-clamp-2 text-xs font-semibold leading-4 text-zinc-100" title={title}>{title}</p>
+                    </div>
                     <p className="mt-1 text-[10px] text-zinc-500">{[item.format, item.startDate?.year ?? item.seasonYear].filter(Boolean).join(' · ') || 'Anime'}</p>
                   </div>
                 </>
@@ -3234,16 +3325,14 @@ const AnimeDetailViewImpl: React.FC<AnimeDetailViewProps> = ({
                     }
                   }}
                   onMouseEnter={() => {
-                    if (relatedWarmTimerRef.current != null) window.clearTimeout(relatedWarmTimerRef.current)
-                    relatedWarmTimerRef.current = window.setTimeout(() => {
-                      window.electronAPI?.warmRemoteEpisodes?.(item.anilistId)
-                    }, 180)
+                    scheduleHoverDetailPrefetch({
+                      anilistId: item.anilistId,
+                      bannerUrl: item.bannerUrl ?? null,
+                      dwellMs: 420,
+                    })
                   }}
                   onMouseLeave={() => {
-                    if (relatedWarmTimerRef.current != null) {
-                      window.clearTimeout(relatedWarmTimerRef.current)
-                      relatedWarmTimerRef.current = null
-                    }
+                    cancelHoverDetailPrefetch(item.anilistId)
                   }}
                   className="group cursor-pointer overflow-hidden rounded-xl border border-white/10 bg-elevated text-left transition hover:-translate-y-0.5 hover:border-rose-300/40 hover:shadow-lg hover:shadow-rose-950/20"
                 >

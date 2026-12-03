@@ -36,6 +36,7 @@ import {
   WhisperEngineDownloadProgress,
 } from '../../types';
 import { cleanSeriesTitle, cleanEpisodeTitle, formatFileSize } from '../../utils/format';
+import { parseNumericEpisodeNumber } from '../../utils/releaseSelection';
 import { computeRangeDragSelection, resolveEpisodeCardIndexFromPoint } from '../../utils/episodeSelection';
 import { TerminalLog } from './TerminalLog';
 import { LiveDialogueStream } from './LiveDialogueStream';
@@ -55,6 +56,89 @@ interface WhisperStudioProps {
 }
 
 const STORAGE_KEY_WHISPER_TUNING = 'kaiko_whisper_tuning_preset';
+
+const WhisperEpisodeThumb: React.FC<{
+  remoteThumbnail?: string | null;
+  kitsuThumbnail?: string | null;
+  localThumbnail?: string | null;
+}> = React.memo(({ remoteThumbnail, kitsuThumbnail, localThumbnail }) => {
+  const candidates = useMemo(() => {
+    const out: string[] = [];
+    for (const url of [remoteThumbnail, kitsuThumbnail, localThumbnail]) {
+      if (typeof url === 'string' && url.trim() && !out.includes(url)) {
+        out.push(url);
+      }
+    }
+    return out;
+  }, [remoteThumbnail, kitsuThumbnail, localThumbnail]);
+
+  const [candidateIdx, setCandidateIdx] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
+  const [srcUrl, setSrcUrl] = useState<string | null>(() => candidates[0] ?? null);
+  const retryTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (retryTimerRef.current != null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    setCandidateIdx(0);
+    setRetryCount(0);
+    setSrcUrl(candidates[0] ?? null);
+    return () => {
+      if (retryTimerRef.current != null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [candidates]);
+
+  const handleError = useCallback(() => {
+    const currentBase = candidates[candidateIdx];
+    const isLocalThumb = Boolean(
+      localThumbnail &&
+      currentBase === localThumbnail &&
+      /^https?:\/\/127\.0\.0\.1:\d+\/thumb/i.test(currentBase),
+    );
+    if (isLocalThumb && retryCount < 2) {
+      if (retryTimerRef.current != null) window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
+        setRetryCount((c) => c + 1);
+        setSrcUrl(`${currentBase}&retry=${Date.now()}`);
+      }, 900);
+      return;
+    }
+    const nextIdx = candidateIdx + 1;
+    if (nextIdx < candidates.length) {
+      setCandidateIdx(nextIdx);
+      setRetryCount(0);
+      setSrcUrl(candidates[nextIdx]);
+    } else {
+      setSrcUrl(null);
+    }
+  }, [candidates, candidateIdx, localThumbnail, retryCount]);
+
+  if (!srcUrl) {
+    return (
+      <div className="flex h-full w-full items-center justify-center text-zinc-700">
+        <Film className="h-6 w-6" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={srcUrl}
+      alt=""
+      draggable={false}
+      loading="lazy"
+      decoding="async"
+      onError={handleError}
+      className="h-full w-full object-cover"
+    />
+  );
+});
 
 const WhisperStudioImpl: React.FC<WhisperStudioProps> = ({
   initialFolder,
@@ -194,6 +278,7 @@ const WhisperStudioImpl: React.FC<WhisperStudioProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [showAnimePicker]);
   const [episodes, setEpisodes] = useState<Episode[]>(initialFolder?.episodes || []);
+  const [remoteThumbsByEpNum, setRemoteThumbsByEpNum] = useState<Map<number, string>>(() => new Map());
   const [loadingEpisodes, setLoadingEpisodes] = useState<boolean>(false);
   const loadedFolderRef = useRef<string>(
     initialFolder?.episodes?.length ? (initialFolder?.folderPath || '') : ''
@@ -387,6 +472,33 @@ const WhisperStudioImpl: React.FC<WhisperStudioProps> = ({
   }, []);
 
   // When selected folder changes, reload episodes and probe 1st file
+  useEffect(() => {
+    const anilistId = currentAnime?.anilistId;
+    if (!anilistId || !window.electronAPI?.getRemoteEpisodes) {
+      setRemoteThumbsByEpNum(new Map());
+      return;
+    }
+    let cancelled = false;
+    window.electronAPI
+      .getRemoteEpisodes(anilistId)
+      .then((res) => {
+        if (cancelled) return;
+        const map = new Map<number, string>();
+        for (const ep of res?.episodes ?? []) {
+          if (typeof ep?.number === 'number' && typeof ep?.thumbnailUrl === 'string' && ep.thumbnailUrl.trim()) {
+            map.set(ep.number, ep.thumbnailUrl.trim());
+          }
+        }
+        setRemoteThumbsByEpNum(map);
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteThumbsByEpNum(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentAnime?.anilistId]);
+
   useEffect(() => {
     if (!selectedFolder) return;
 
@@ -1801,10 +1913,11 @@ const WhisperStudioImpl: React.FC<WhisperStudioProps> = ({
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3">
                   {filteredEpisodes.map((ep) => {
                     const parsed = cleanEpisodeTitle(ep.fileName);
+                    const numericEpNum = parseNumericEpisodeNumber(ep.episodeNumber) ?? parseNumericEpisodeNumber(ep.fileName);
+                    const remoteThumb = numericEpNum != null ? remoteThumbsByEpNum.get(numericEpNum) ?? null : null;
                     const isSelected = selectedEpisodePaths.has(ep.filePath);
                     const isCurrent = currentFile && ep.fileName === currentFile;
                     const queueMatch = queue.find((q) => q.filePath === ep.filePath || q.fileName === ep.fileName);
-                    const thumb = ep.thumbnailUrl || ep.kitsuThumbnail || null;
 
                     let statusBadge: React.ReactNode;
                     if (isCurrent) {
@@ -1863,13 +1976,11 @@ const WhisperStudioImpl: React.FC<WhisperStudioProps> = ({
                         } ${isProcessing ? 'cursor-default' : 'cursor-pointer'}`}
                       >
                         <div className="relative aspect-video overflow-hidden bg-zinc-950">
-                          {thumb ? (
-                            <img src={thumb} alt="" draggable={false} loading="lazy" decoding="async" className="h-full w-full object-cover" />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center text-zinc-700">
-                              <Film className="h-6 w-6" />
-                            </div>
-                          )}
+                          <WhisperEpisodeThumb
+                            remoteThumbnail={remoteThumb}
+                            kitsuThumbnail={ep.kitsuThumbnail}
+                            localThumbnail={ep.thumbnailUrl}
+                          />
                           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30" />
 
                           <span className={`absolute left-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${isCurrent ? 'bg-indigo-600 text-white' : 'bg-black/80 text-zinc-200'}`}>

@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check, CheckCircle2, Clock3, Download, Film, Pause, Play, Subtitles, Trash2, Wand2, X } from 'lucide-react'
 import { DownloadFolderMenu } from '../common/DownloadFolderMenu'
 import type { Episode, PlaybackProgress, TorrentJob } from '../../types'
@@ -6,7 +6,7 @@ import { formatRelativeAirDate, formatTime } from '../../utils/format'
 import { resolveEpisodeSubtitleBadge } from '../../utils/mediaBadges'
 import { parseReleaseCore } from '../../lib/releaseParser/regexEngine.ts'
 import { DownloadActionButton } from '../common/DownloadActionButton'
-import { FadeImage } from '../common/FadeImage'
+import { FadeImage, isFadeImageLoaded } from '../common/FadeImage'
 import { PLACEHOLDER_EPISODE_IMAGE } from '../../utils/assets'
 
 export interface EpisodeRowProps {
@@ -17,6 +17,12 @@ export interface EpisodeRowProps {
   isFeatureFilm?: boolean
   thumbnailUrl?: string | null
   fallbackThumbnailUrl?: string | null
+  /** Poster-derived hex color from the parent anime for dynamic loading backdrops. */
+  accentColor?: string | null
+  /** Poster/artwork-derived hue (0..360) fallback when hex coverColor is absent. */
+  accentHue?: number | null
+  /** True while remote episode metadata/previews are still being searched. */
+  metadataLoading?: boolean
   airDate?: string | null
   local?: Episode
   remoteOnly?: boolean
@@ -56,12 +62,19 @@ function fileProgressForEpisode(job: TorrentJob | undefined, episodeNumber: numb
 
 /** 16:9 episode tile shared visually with Library, with local and torrent state. */
 export const EpisodeRow: React.FC<EpisodeRowProps> = ({
-  number, title, isFeatureFilm = false, thumbnailUrl, fallbackThumbnailUrl, airDate, local, remoteOnly = false, unaired = false, watched = false,
+  number, title, isFeatureFilm = false, thumbnailUrl, fallbackThumbnailUrl, accentColor = null, accentHue = null, metadataLoading = false, airDate, local, remoteOnly = false, unaired = false, watched = false,
   isDownloading = false, downloadProgress, playbackProgress, torrentJob, queuedForSearch = false,
   onPlay, onWhisper, onDownload, onDownloadLongPress, downloadRoots = [], selectedDownloadRoot, onSelectDownloadRoot, onDelete,
 }) => {
+  const initialThumb = thumbnailUrl || fallbackThumbnailUrl || null
   const [imgError, setImgError] = useState(false)
-  const [activeThumbnail, setActiveThumbnail] = useState(thumbnailUrl || fallbackThumbnailUrl || null)
+  const [activeThumbnail, setActiveThumbnail] = useState(initialThumb)
+  const [stableThumb, setStableThumb] = useState<string | null>(() =>
+    initialThumb && isFadeImageLoaded(initialThumb) ? initialThumb : null,
+  )
+  const stableThumbRef = useRef(stableThumb)
+  stableThumbRef.current = stableThumb
+  const prevNumberRef = useRef(number)
   const episodeNumber = Number(number)
   const torrentProgress = fileProgressForEpisode(torrentJob, episodeNumber) ?? downloadProgress
   const localReady = Boolean(local) && !isDownloading
@@ -78,9 +91,18 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
   const filmCanResume = filmCurrentTime > 0 && !playbackProgress?.completed
 
   useEffect(() => {
+    const episodeChanged = prevNumberRef.current !== number
+    prevNumberRef.current = number
+    const nextPreferred = thumbnailUrl || fallbackThumbnailUrl || null
+    if (episodeChanged) {
+      setStableThumb(nextPreferred && isFadeImageLoaded(nextPreferred) ? nextPreferred : null)
+      setActiveThumbnail(nextPreferred)
+      setImgError(false)
+      return
+    }
     setImgError(false)
-    setActiveThumbnail(thumbnailUrl || fallbackThumbnailUrl || null)
-  }, [thumbnailUrl, fallbackThumbnailUrl])
+    setActiveThumbnail((prevActive) => nextPreferred || stableThumbRef.current || prevActive || null)
+  }, [number, thumbnailUrl, fallbackThumbnailUrl])
 
   // Circular progress ring around the download button while a torrent runs.
   // Without a measurable percent (queued/connecting/finding a release) the
@@ -110,30 +132,72 @@ export const EpisodeRow: React.FC<EpisodeRowProps> = ({
   const relativeAir = useMemo(() => formatRelativeAirDate(airDate), [airDate])
   const subBadge = useMemo(() => resolveEpisodeSubtitleBadge(local), [local])
 
+  const dynamicBackdropStyle = useMemo<React.CSSProperties>(() => {
+    const hue = typeof accentHue === 'number' && Number.isFinite(accentHue) ? accentHue : 340
+    if (accentColor) {
+      return {
+        background: `radial-gradient(ellipse 92% 85% at 22% 18%, ${accentColor}48 0%, transparent 66%), radial-gradient(ellipse 80% 80% at 86% 90%, hsla(${hue}, 68%, 42%, 0.24) 0%, transparent 62%), linear-gradient(155deg, ${accentColor}24 0%, #0d0914 100%)`,
+      }
+    }
+    return {
+      background: `radial-gradient(ellipse 92% 85% at 22% 18%, hsla(${hue}, 74%, 52%, 0.30) 0%, transparent 66%), radial-gradient(ellipse 80% 80% at 86% 90%, hsla(${(hue + 28) % 360}, 64%, 38%, 0.22) 0%, transparent 62%), linear-gradient(155deg, hsla(${hue}, 42%, 18%, 0.92) 0%, #0d0914 100%)`,
+    }
+  }, [accentColor, accentHue])
+
+  const thumbImgClass = `h-full w-full object-cover ${!downloaded || downloadActive ? 'scale-105 blur-sm brightness-50' : 'group-hover:scale-105'}`
+  const handleThumbError = () => {
+    if (activeThumbnail === thumbnailUrl && fallbackThumbnailUrl && fallbackThumbnailUrl !== thumbnailUrl) {
+      setActiveThumbnail(fallbackThumbnailUrl)
+    } else if (stableThumb && activeThumbnail !== stableThumb) {
+      setActiveThumbnail(stableThumb)
+    } else {
+      setImgError(true)
+    }
+  }
+
   return (
     <article className={`episode-card group relative rounded-2xl border bg-elevated shadow-sm transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/30 ${isFeatureFilm ? 'overflow-visible grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_1.15fr]' : 'overflow-hidden'} ${downloadActive ? 'border-rose-400/30' : 'border-white/[0.08] hover:border-white/15'}`}>
-      <div className={`relative aspect-video overflow-hidden bg-zinc-950 ${isFeatureFilm ? 'rounded-t-2xl sm:rounded-l-2xl sm:rounded-tr-none sm:aspect-auto sm:min-h-[250px]' : ''}`}>
+      <div
+        style={dynamicBackdropStyle}
+        className={`relative aspect-video overflow-hidden ${isFeatureFilm ? 'rounded-t-2xl sm:rounded-l-2xl sm:rounded-tr-none sm:aspect-auto sm:min-h-[250px]' : ''}`}
+      >
         {activeThumbnail && !imgError ? (
-          <FadeImage
-            src={activeThumbnail}
+          <>
+            {stableThumb && stableThumb !== activeThumbnail && (
+              <img
+                src={stableThumb}
+                alt=""
+                loading="eager"
+                className={thumbImgClass}
+              />
+            )}
+            <FadeImage
+              key={activeThumbnail}
+              src={activeThumbnail}
+              alt=""
+              loading="lazy"
+              onImageReady={() => setStableThumb(activeThumbnail)}
+              onError={handleThumbError}
+              className={stableThumb && stableThumb !== activeThumbnail ? `absolute inset-0 ${thumbImgClass}` : thumbImgClass}
+            />
+          </>
+        ) : stableThumb ? (
+          <img
+            src={stableThumb}
             alt=""
             loading="lazy"
-            onError={() => {
-              if (activeThumbnail === thumbnailUrl && fallbackThumbnailUrl && fallbackThumbnailUrl !== thumbnailUrl) setActiveThumbnail(fallbackThumbnailUrl)
-              else setImgError(true)
-            }}
-            className={`h-full w-full object-cover ${!downloaded || downloadActive ? 'scale-105 blur-sm brightness-50' : 'group-hover:scale-105'}`}
+            className={thumbImgClass}
           />
-        ) : (
-          <div className="relative flex h-full w-full items-center justify-center bg-[#0e0915] overflow-hidden">
-            <img
+        ) : (!metadataLoading || imgError) ? (
+          <div className="relative flex h-full w-full items-center justify-center overflow-hidden">
+            <FadeImage
               src={PLACEHOLDER_EPISODE_IMAGE}
               alt=""
               loading="lazy"
-              className={`h-full w-full object-cover transition duration-300 ${downloadActive ? 'scale-105 blur-sm brightness-50' : 'group-hover:scale-105'}`}
+              className={`h-full w-full object-cover ${downloadActive ? 'scale-105 blur-sm brightness-50' : 'group-hover:scale-105'}`}
             />
           </div>
-        )}
+        ) : null}
 
         {watched && downloaded && <span title="Watched" className="kchip kchip-icon absolute right-2.5 top-2.5 z-10 !text-emerald-300"><Check className="h-3 w-3" strokeWidth={3} /></span>}
 

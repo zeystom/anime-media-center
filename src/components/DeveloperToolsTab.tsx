@@ -320,6 +320,23 @@ export const DeveloperToolsTab: React.FC<DeveloperToolsTabProps> = ({
               </p>
             </div>
           </label>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-3 select-none">
+            <input
+              type="checkbox"
+              checked={overrides.previewDownloadAnimation}
+              onChange={(e) => setDeveloperOverride('previewDownloadAnimation', e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-zinc-600 bg-zinc-900 accent-rose-500"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-zinc-100">
+                Preview Navbar Downloads Animation
+              </p>
+              <p className="mt-0.5 text-[11px] text-zinc-400">
+                Forces the active torrent border sheen on the navbar Downloads tab so you can inspect its look without an active download.
+              </p>
+            </div>
+          </label>
         </div>
       </section>
 

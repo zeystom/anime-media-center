@@ -768,6 +768,79 @@ function anilistHandler(url, init) {
       'must exclude Oshi no Ko (OTHER crossover) and MUSIC PVs even across MANGA bridges'
     );
   });
+
+  await runTest('getCatalogFranchise + getCatalogFranchiseSeasons called concurrently share graph with zero extra queries', async () => {
+    const catalog = await freshCatalog();
+    resetDiskCache();
+    resetFetchCalls();
+
+    const seasonGraph = {
+      12001: { type: 'ANIME', format: 'TV', edges: [{ relationType: 'SEQUEL', id: 12002 }] },
+      12002: {
+        type: 'ANIME', format: 'TV',
+        edges: [
+          { relationType: 'PREQUEL', id: 12001 },
+          { relationType: 'SEQUEL', id: 12003 },
+          { relationType: 'SIDE_STORY', id: 12004 },
+        ],
+      },
+      12003: { type: 'ANIME', format: 'TV', edges: [{ relationType: 'PREQUEL', id: 12002 }] },
+      12004: { type: 'ANIME', format: 'OVA', edges: [{ relationType: 'PARENT', id: 12002 }] },
+    };
+    fetchHandler = makeGraphHandler(seasonGraph, {
+      12001: { title: { romaji: 'Season One', english: 'Season One', native: null } },
+      12002: { title: { romaji: 'Season Two', english: 'Season Two', native: null } },
+      12003: { title: { romaji: 'Season Three', english: 'Season Three', native: null } },
+    });
+
+    const [related, seasons] = await Promise.all([
+      catalog.getCatalogFranchise(12002),
+      catalog.getCatalogFranchiseSeasons(12002),
+    ]);
+    assert.deepStrictEqual(related.map((item) => item.anilistId), [12001, 12003, 12004]);
+    assert.strictEqual(seasons.ownSeason, 2);
+    assert.deepStrictEqual(seasons.chain.map((entry) => [entry.season, entry.anilistId]), [
+      [1, 12001],
+      [2, 12002],
+      [3, 12003],
+    ]);
+    // 1 graph query + 1 media query = 2 total (0 extra queries for getCatalogFranchiseSeasons)
+    assert.strictEqual(anilistCalls().length, 2, `expected 2 AniList calls total, got ${anilistCalls().length}`);
+  });
+
+  await runTest('getCatalogFranchise skips ONE_SHOT and MOVIE->NOVEL bridges while preserving TV->NOVEL and MANGA bridges', async () => {
+    const catalog = await freshCatalog();
+    resetDiskCache();
+    resetFetchCalls();
+
+    const novelBridgeGraph = {
+      13001: {
+        type: 'ANIME', format: 'TV',
+        edges: [
+          { relationType: 'SIDE_STORY', id: 13002 },
+          { relationType: 'ADAPTATION', id: 13501 }, // ONE_SHOT -> skip
+          { relationType: 'ADAPTATION', id: 13502 }, // TV -> NOVEL -> allowed
+        ],
+      },
+      13002: {
+        type: 'ANIME', format: 'MOVIE',
+        edges: [
+          { relationType: 'PARENT', id: 13001 },
+          { relationType: 'ADAPTATION', id: 13503 }, // MOVIE -> NOVEL -> skip
+        ],
+      },
+      13501: { type: 'MANGA', format: 'ONE_SHOT', edges: [{ relationType: 'ADAPTATION', id: 13901 }] },
+      13502: { type: 'MANGA', format: 'NOVEL', edges: [{ relationType: 'ADAPTATION', id: 13003 }] },
+      13503: { type: 'MANGA', format: 'NOVEL', edges: [{ relationType: 'ADAPTATION', id: 13902 }] },
+      13003: { type: 'ANIME', format: 'TV', edges: [{ relationType: 'ADAPTATION', id: 13502 }] },
+      13901: { type: 'ANIME', format: 'TV', edges: [] },
+      13902: { type: 'ANIME', format: 'TV', edges: [] },
+    };
+    fetchHandler = makeGraphHandler(novelBridgeGraph);
+
+    const related = await catalog.getCatalogFranchise(13001);
+    assert.deepStrictEqual(related.map((item) => item.anilistId), [13002, 13003]);
+  });
 }
 
 {
@@ -921,14 +994,16 @@ await runTest('normalizeMedia deduplicates studioDetails and falls back to allSt
   ]);
 });
 
-await runTest('getCurrentAniListSeason follows AniList month conventions', async () => {
-  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 0, 15)), { season: 'WINTER', year: 2026 });
-  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 2, 31)), { season: 'WINTER', year: 2026 });
-  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 3, 1)), { season: 'SPRING', year: 2026 });
-  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 8, 30)), { season: 'SUMMER', year: 2026 });
-  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 9, 1)), { season: 'FALL', year: 2026 });
-  // December counts toward Winter of the following year
-  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 11, 5)), { season: 'WINTER', year: 2027 });
+await runTest('getCurrentAniListSeason aligns with 4-day premiere delay across quarters', async () => {
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 11, 3)), { season: 'FALL', year: 2026 });
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2027, 0, 4)), { season: 'FALL', year: 2026 });
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2027, 0, 5)), { season: 'WINTER', year: 2027 });
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 3, 4)), { season: 'WINTER', year: 2026 });
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 3, 5)), { season: 'SPRING', year: 2026 });
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 6, 4)), { season: 'SPRING', year: 2026 });
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 6, 5)), { season: 'SUMMER', year: 2026 });
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 9, 4)), { season: 'SUMMER', year: 2026 });
+  assert.deepStrictEqual(catalog1.getCurrentAniListSeason(new Date(2026, 9, 5)), { season: 'FALL', year: 2026 });
 });
 
 await runTest('getAiringWeekRange math (Monday 00:00 local, 7 days, offset)', async () => {
@@ -1063,6 +1138,52 @@ await runTest('getAiringWeekRange math (Monday 00:00 local, 7 days, offset)', as
       'offset-1 week must contain exactly its own entries, sorted by airingAt'
     );
     assert.strictEqual(items[1].airingAt, r1.from + 1000);
+  });
+
+  await runTest('queryAiringSchedule batches up to 4 aliased pages per request and stops on partial page', async () => {
+    const { queryAiringSchedule } = await import('../electron/anilist.ts');
+    const savedHandler = fetchHandler;
+    resetFetchCalls();
+    try {
+      fetchHandler = () =>
+        jsonResponse(200, {
+          data: {
+            Page: {
+              pageInfo: { hasNextPage: true },
+              airingSchedules: [
+                { episode: 1, airingAt: r0.from + 10, media: rawMedia(1501) },
+                { episode: 2, airingAt: r0.from + 20, media: rawMedia(1502) },
+              ],
+            },
+            p1: {
+              pageInfo: { hasNextPage: true },
+              airingSchedules: [
+                { episode: 3, airingAt: r0.from + 30, media: rawMedia(1503) },
+                { episode: 4, airingAt: r0.from + 40, media: rawMedia(1504) },
+              ],
+            },
+            p2: {
+              pageInfo: { hasNextPage: false },
+              airingSchedules: [
+                { episode: 5, airingAt: r0.from + 50, media: rawMedia(1505) },
+              ],
+            },
+            p3: {
+              pageInfo: { hasNextPage: false },
+              airingSchedules: [],
+            },
+          },
+        });
+      const entries = await queryAiringSchedule(r0.from, r0.to, 2);
+      assert.strictEqual(anilistCalls().length, 1, '3 pages must complete in a single batched AniList request');
+      assert.deepStrictEqual(
+        entries.map((entry) => entry.media?.id),
+        [1501, 1502, 1503, 1504, 1505],
+      );
+    } finally {
+      fetchHandler = savedHandler;
+      resetFetchCalls();
+    }
   });
 
   await runTest('getAiringSchedule rejects previous-week disk cache, avoids caching empty schedules, and emits catalog update events', async () => {
@@ -2472,6 +2593,130 @@ const FRIEREN_PAYLOAD = {
       );
       assert.deepStrictEqual(priorOnly, [], 'unrelated prior-era parent specials must be rejected');
     });
+
+    await runTest('acceptPartition preserves existing episode thumbnailUrl when a higher-score retry omits it', async () => {
+      const az = await freshAniZip();
+      resetDiskCache();
+      let aniZipAttempt = 0;
+      fetchHandler = (url) => {
+        if (url.includes('anime-list-mini.json')) return jsonResponse(200, []);
+        if (url.includes('anilist_id=987651')) {
+          aniZipAttempt++;
+          if (aniZipAttempt === 1) {
+            return jsonResponse(200, {
+              episodes: {
+                '1': { episode: '1', title: { en: 'Ep One' }, image: 'https://img/ep1-good.jpg' },
+                '2': { episode: '2', title: {}, image: null },
+              },
+            });
+          }
+          return jsonResponse(200, {
+            episodes: {
+              '1': { episode: '1', title: { en: 'Ep One' }, image: null },
+              '2': { episode: '2', title: { en: 'Ep Two Better' }, image: 'https://img/ep2-good.jpg' },
+            },
+          });
+        }
+        if (url.startsWith('https://graphql.anilist.co')) {
+          return jsonResponse(200, {
+            data: {
+              Media: {
+                episodes: 2,
+                status: 'FINISHED',
+                title: { english: 'Retry Merge Show', romaji: 'Retry Merge Show', native: null },
+                synonyms: [],
+                streamingEpisodes: [],
+                airingSchedule: { nodes: [] },
+                relations: { edges: [] },
+              },
+            },
+          });
+        }
+        return jsonResponse(404, {});
+      };
+
+      const res = await az.fetchRemoteEpisodes(987651);
+      assert.strictEqual(res.episodes.length, 2);
+      assert.strictEqual(res.episodes[0].thumbnailUrl, 'https://img/ep1-good.jpg');
+      assert.strictEqual(res.episodes[1].title, 'Ep Two Better');
+      assert.strictEqual(res.episodes[1].thumbnailUrl, 'https://img/ep2-good.jpg');
+    });
+
+    await runTest('fetchRemoteEpisodes returns pushed progressive snapshot instead of empty list on deadline', async () => {
+      const prevDeadline = process.env.EPISODES_FAST_DEADLINE_MS;
+      process.env.EPISODES_FAST_DEADLINE_MS = '250';
+      try {
+        const az = await freshAniZip();
+        resetDiskCache();
+        const updates = [];
+        let resolveFinalUpdate;
+        const finalUpdatePromise = new Promise((resolve) => { resolveFinalUpdate = resolve; });
+        az.setRemoteEpisodesUpdateListener((id, payload) => {
+          if (id === 987652) {
+            updates.push(payload);
+            if (payload.episodes?.[1]?.thumbnailUrl === 'https://img/ep2-kitsu.jpg') {
+              resolveFinalUpdate(payload);
+            }
+          }
+        });
+
+        fetchHandler = async (url) => {
+          if (url.includes('anime-list-mini.json')) return jsonResponse(200, []);
+          if (url.includes('anilist_id=987652')) {
+            return jsonResponse(200, {
+              mappings: { kitsu_id: 99652 },
+              episodes: {
+                '1': { episode: '1', title: { en: 'Fast Ep 1' }, image: 'https://img/ep1-fast.jpg' },
+                '2': { episode: '2', title: {}, image: null },
+              },
+            });
+          }
+          if (url.includes('kitsu.io/api/edge/anime/99652/episodes')) {
+            await new Promise((resolve) => setTimeout(resolve, 420));
+            return jsonResponse(200, {
+              data: [
+                { id: '1', attributes: { number: 1, titles: { en: 'Fast Ep 1' }, canonicalTitle: 'Fast Ep 1', thumbnail: { original: 'https://img/ep1-fast.jpg' } } },
+                { id: '2', attributes: { number: 2, titles: { en: 'Slow Kitsu Ep 2' }, canonicalTitle: 'Slow Kitsu Ep 2', thumbnail: { original: 'https://img/ep2-kitsu.jpg' } } },
+              ],
+            });
+          }
+          if (url.includes('kitsu.io/api/edge/anime/99652')) {
+            return jsonResponse(200, {
+              data: { attributes: { canonicalTitle: 'Deadline Show', titles: { en: 'Deadline Show' }, episodeCount: 2 } },
+            });
+          }
+          if (url.startsWith('https://graphql.anilist.co')) {
+            return jsonResponse(200, {
+              data: {
+                Media: {
+                  episodes: 2,
+                  status: 'FINISHED',
+                  title: { english: 'Deadline Show', romaji: 'Deadline Show', native: null },
+                  synonyms: [],
+                  streamingEpisodes: [],
+                  airingSchedule: { nodes: [] },
+                  relations: { edges: [] },
+                },
+              },
+            });
+          }
+          return jsonResponse(404, {});
+        };
+
+        const deadlineResult = await az.fetchRemoteEpisodes(987652);
+        assert.ok(deadlineResult.episodes.length >= 1, 'deadline return must preserve progressive episodes instead of wiping to []');
+        assert.strictEqual(deadlineResult.episodes[0].thumbnailUrl, 'https://img/ep1-fast.jpg');
+
+        const finalPayload = await Promise.race([
+          finalUpdatePromise,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timed out waiting for background final push')), 4000)),
+        ]);
+        assert.strictEqual(finalPayload.episodes[1].thumbnailUrl, 'https://img/ep2-kitsu.jpg');
+      } finally {
+        if (prevDeadline === undefined) delete process.env.EPISODES_FAST_DEADLINE_MS;
+        else process.env.EPISODES_FAST_DEADLINE_MS = prevDeadline;
+      }
+    });
   }
 
 // --- GROUP 10: userLibrary ---------------------------------------------------------
@@ -2543,6 +2788,233 @@ const FRIEREN_PAYLOAD = {
 
     assert.throws(() => lib.setStatus(102, null, 'X', 'bing-watching'), /Invalid user list status/);
     assert.strictEqual(lib.get(102), null);
+  });
+  await runTest('normalizeMedia populates coverColor while preserving extraLarge posterUrl', async () => {
+    const withCover = catalog1.normalizeMedia(
+      rawMedia(995, {
+        coverImage: {
+          extraLarge: 'https://img/995-xl.jpg',
+          large: 'https://img/995-lg.jpg',
+          color: '#e4a15d',
+        },
+      })
+    );
+    assert.strictEqual(withCover.posterUrl, 'https://img/995-xl.jpg');
+    assert.strictEqual(withCover.coverColor, '#e4a15d');
+
+    const badColor = catalog1.normalizeMedia(
+      rawMedia(994, {
+        coverImage: { extraLarge: null, large: 'https://img/994-lg.jpg', color: 'not-hex' },
+      })
+    );
+    assert.strictEqual(badColor.posterUrl, 'https://img/994-lg.jpg');
+    assert.strictEqual(badColor.coverColor, null);
+  });
+
+  await runTest('AniList priority queue runs high-priority queries ahead of queued low-priority queries', async () => {
+    const { runAniListQuery } = await import('../electron/anilist.ts');
+    const order = [];
+    fetchHandler = async (_url, init) => {
+      const body = JSON.parse(init.body || '{}');
+      order.push(body.variables?.tag);
+      return jsonResponse(200, { data: { ok: body.variables?.tag } });
+    };
+    resetFetchCalls();
+
+    const pLow1 = runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'low-1' }, { priority: 'low' });
+    const pLow2 = runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'low-2' }, { priority: 'low' });
+    const pHigh = runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'high-1' }, { priority: 'high' });
+    const pNormal = runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'normal-1' }, { priority: 'normal' });
+
+    await Promise.all([pLow1, pLow2, pHigh, pNormal]);
+    // low-1 starts draining synchronously when queued first; after it finishes, high-1 -> normal-1 -> low-2
+    assert.deepStrictEqual(order, ['low-1', 'high-1', 'normal-1', 'low-2']);
+    const calls = anilistCalls();
+    for (let i = 1; i < calls.length; i++) {
+      assert.ok(calls[i].at - calls[i - 1].at >= 135, `spacing violated between calls ${i - 1} and ${i}`);
+    }
+    fetchHandler = anilistHandler;
+  });
+
+  await runTest('queryFranchise and queryFranchiseMedia run ahead of queued low-priority queries', async () => {
+    const { runAniListQuery, queryFranchise, queryFranchiseMedia } = await import('../electron/anilist.ts');
+    const order = [];
+    fetchHandler = async (url, init) => {
+      const body = JSON.parse(init.body || '{}');
+      const query = body.query || '';
+      const vars = body.variables || {};
+      if (vars.tag === 'barrier') {
+        return jsonResponse(200, { data: { ok: 'barrier' } });
+      }
+      if (vars.tag) {
+        order.push(vars.tag);
+        return jsonResponse(200, { data: { ok: vars.tag } });
+      }
+      if (query.includes('id_in: $ids') && Array.isArray(vars.ids) && vars.ids.includes(14001)) {
+        order.push('franchise-media');
+        return jsonResponse(200, { data: { Page: { media: [] } } });
+      }
+      if (vars.id === 14001) {
+        order.push(`franchise-node-${vars.id}`);
+        return jsonResponse(200, { data: { Media: { id: vars.id, type: 'ANIME', format: 'TV', isAdult: false, relations: { edges: [] } } } });
+      }
+      return anilistHandler(url, init);
+    };
+    resetFetchCalls();
+
+    // Drain any queued background SWR work so the priority queue starts idle.
+    await runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'barrier' }, { priority: 'low' });
+
+    const pLowStart = runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'low-head' }, { priority: 'low' });
+    const pLowQueued = runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'low-tail' }, { priority: 'low' });
+    const pNode = queryFranchise(14001);
+    const pMedia = queryFranchiseMedia([14001]);
+
+    await Promise.all([pLowStart, pLowQueued, pNode, pMedia]);
+    assert.deepStrictEqual(order, ['low-head', 'franchise-node-14001', 'franchise-media', 'low-tail']);
+    fetchHandler = anilistHandler;
+  });
+
+  await runTest('getCatalogDetails supports low priority ordering and isCatalogDetailsCached reflects memory/disk cache', async () => {
+    const catalog = await freshCatalog();
+    resetDiskCache();
+    resetFetchCalls();
+    const { runAniListQuery } = await import('../electron/anilist.ts');
+
+    const order = [];
+    fetchHandler = async (url, init) => {
+      const body = JSON.parse(init.body || '{}');
+      const query = body.query || '';
+      const vars = body.variables || {};
+      if (vars.tag === 'barrier') {
+        return jsonResponse(200, { data: { ok: 'barrier' } });
+      }
+      if (vars.tag) {
+        order.push(vars.tag);
+        return jsonResponse(200, { data: { ok: vars.tag } });
+      }
+      if (query.includes('allStudios') && vars.id === 14555) {
+        order.push('details-low-14555');
+        return jsonResponse(200, {
+          data: {
+            Media: rawMedia(14555, {
+              status: 'FINISHED',
+              trailer: null,
+              allStudios: { nodes: [] },
+              characters: { edges: [] },
+            }),
+          },
+        });
+      }
+      return anilistHandler(url, init);
+    };
+
+    assert.strictEqual(catalog.isCatalogDetailsCached(14555), false);
+    await runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'barrier' }, { priority: 'low' });
+
+    const pHead = runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'high-head' }, { priority: 'high' });
+    const pDetailsLow = catalog.getCatalogDetails(14555, { priority: 'low' });
+    const pHighQueued = runAniListQuery('query ($tag: String) { Ping(tag: $tag) }', { tag: 'high-queued' }, { priority: 'high' });
+
+    await Promise.all([pHead, pDetailsLow, pHighQueued]);
+    assert.deepStrictEqual(order, ['high-head', 'high-queued', 'details-low-14555']);
+    assert.strictEqual(catalog.isCatalogDetailsCached(14555), true);
+
+    const reloaded = await freshCatalog();
+    assert.strictEqual(reloaded.isCatalogDetailsCached(14555), true);
+    fetchHandler = anilistHandler;
+  });
+
+  await runTest('rankRecentlyFinishedMedia filters ongoing, shorts, unrated/chibi/obscure filler, preserves full-length TV with Chibi tag, and orders by finish week + quality', async () => {
+    const nowMs = Date.UTC(2026, 11, 3, 12, 0, 0); // Dec 3, 2026
+    const daysAgoDate = (d) => {
+      const dt = new Date(nowMs - d * 86_400_000);
+      return { year: dt.getUTCFullYear(), month: dt.getUTCMonth() + 1, day: dt.getUTCDate() };
+    };
+    const entries = [
+      // Ongoing RELEASING -> excluded
+      rawMedia(2100, { status: 'RELEASING', format: 'TV', duration: 24, popularity: 80000, averageScore: 85, endDate: daysAgoDate(1) }),
+      // MUSIC -> excluded
+      rawMedia(2101, { status: 'FINISHED', format: 'MUSIC', duration: 4, popularity: 50000, averageScore: 80, endDate: daysAgoDate(1) }),
+      // Micro-short (2m ONA) -> excluded
+      rawMedia(2102, { status: 'FINISHED', format: 'ONA', duration: 2, popularity: 1500, averageScore: 70, endDate: daysAgoDate(2) }),
+      // Obscure OVA -> excluded
+      rawMedia(2103, { status: 'FINISHED', format: 'OVA', duration: 24, popularity: 2000, averageScore: 68, endDate: daysAgoDate(2) }),
+      // Unrated/0-score -> excluded (popularity < 20000)
+      rawMedia(2104, { status: 'FINISHED', format: 'TV', duration: 24, popularity: 4000, averageScore: null, endDate: daysAgoDate(2) }),
+      // Obscure Movie -> excluded (popularity < 10000)
+      rawMedia(2105, { status: 'FINISHED', format: 'MOVIE', duration: 95, popularity: 4000, averageScore: 72, endDate: daysAgoDate(2) }),
+      // Chibi short (12m ONA) -> excluded
+      rawMedia(2106, { status: 'FINISHED', format: 'ONA', duration: 12, popularity: 8000, averageScore: 70, tags: [{ name: 'Chibi', rank: 80 }], endDate: daysAgoDate(2) }),
+      // Non-JP donghua -> excluded
+      rawMedia(2107, { status: 'FINISHED', countryOfOrigin: 'CN', format: 'ONA', duration: 24, popularity: 35000, averageScore: 80, endDate: daysAgoDate(2) }),
+      // Adult -> excluded
+      rawMedia(2108, { status: 'FINISHED', isAdult: true, format: 'TV', duration: 24, popularity: 35000, averageScore: 75, endDate: daysAgoDate(2) }),
+      // Full-length 24m TV with Chibi tag finished 3d ago (week 0) -> kept
+      rawMedia(2109, { status: 'FINISHED', format: 'TV', duration: 24, popularity: 13000, averageScore: 68, trending: 10, tags: [{ name: 'Chibi', rank: 79 }], endDate: daysAgoDate(3) }),
+      // Major TV hit finished 4d ago (week 0) -> #1 in week 0 (+ duplicate to test dedup)
+      rawMedia(2110, { status: 'FINISHED', format: 'TV', duration: 24, popularity: 60000, averageScore: 83, trending: 40, endDate: daysAgoDate(4) }),
+      rawMedia(2110, { status: 'FINISHED', format: 'TV', duration: 24, popularity: 60000, averageScore: 83, trending: 40, endDate: daysAgoDate(4) }),
+      // Major MOVIE finished 5d ago (week 0) -> #2 in week 0
+      rawMedia(2111, { status: 'FINISHED', format: 'MOVIE', duration: 110, popularity: 45000, averageScore: 79, trending: 15, endDate: daysAgoDate(5) }),
+      // Week 1 hit finished 10d ago -> comes after week 0 even with higher popularity
+      rawMedia(2112, { status: 'FINISHED', format: 'TV', duration: 24, popularity: 120000, averageScore: 89, trending: 50, endDate: daysAgoDate(10) }),
+      // Obscure/low-rated TV filler finished 1d ago -> pushed below mainstream weeks
+      rawMedia(2113, { status: 'FINISHED', format: 'TV', duration: 24, popularity: 3500, averageScore: 52, trending: 0, endDate: daysAgoDate(1) }),
+    ];
+
+    const ranked = catalog1.rankRecentlyFinishedMedia(entries, nowMs);
+    assert.deepStrictEqual(ranked.map((item) => item.anilistId), [2110, 2111, 2109, 2112, 2113]);
+    assert.strictEqual(ranked.every((item) => item.status === 'FINISHED'), true);
+  });
+
+  await runTest('getJustAired fetches END_DATE_DESC FINISHED titles, caches them, and getDiscoverCatalog(mode=justAired) filters without extra calls', async () => {
+    const catalog = await freshCatalog();
+    resetDiskCache();
+    resetFetchCalls();
+
+    const today = new Date();
+    const daysAgoDate = (d) => {
+      const dt = new Date(today.getTime() - d * 86_400_000);
+      return { year: dt.getUTCFullYear(), month: dt.getUTCMonth() + 1, day: dt.getUTCDate() };
+    };
+    fetchHandler = (_url, init) => {
+      const body = JSON.parse(init.body || '{}');
+      const query = body.query || '';
+      if (query.includes('END_DATE_DESC') && query.includes('status: FINISHED')) {
+        return jsonResponse(200, {
+          data: {
+            Page: {
+              media: [
+                rawMedia(2201, { status: 'FINISHED', genres: ['Action', 'Fantasy'], popularity: 55000, averageScore: 81, trending: 30, endDate: daysAgoDate(3) }),
+                rawMedia(2202, { status: 'FINISHED', genres: ['Comedy'], popularity: 42000, averageScore: 76, trending: 12, endDate: daysAgoDate(5) }),
+                rawMedia(2203, { status: 'FINISHED', format: 'OVA', duration: 4, popularity: 200, averageScore: null, endDate: daysAgoDate(1) }),
+              ],
+            },
+            p1: { media: [] },
+            p2: { media: [] },
+          },
+        });
+      }
+      return anilistHandler(_url, init);
+    };
+
+    const homeFinished = await catalog.getJustAired();
+    assert.deepStrictEqual(homeFinished.map((item) => item.anilistId), [2201, 2202]);
+    assert.strictEqual(anilistCalls().length, 1);
+
+    // Second call uses TTL cache (0 network calls)
+    const cachedHome = await catalog.getJustAired();
+    assert.deepStrictEqual(cachedHome.map((item) => item.anilistId), [2201, 2202]);
+    assert.strictEqual(anilistCalls().length, 1);
+
+    // Discover filters the cached recently finished pool by genre without extra AniList calls
+    const fantasyPage = await catalog.getDiscoverCatalog({ mode: 'justAired', sort: 'RECENTLY_AIRED', genre: 'Fantasy', page: 1 });
+    assert.deepStrictEqual(fantasyPage.items.map((item) => item.anilistId), [2201]);
+    assert.strictEqual(fantasyPage.hasNextPage, false);
+    assert.strictEqual(anilistCalls().length, 1);
+
+    fetchHandler = anilistHandler;
   });
 }
 

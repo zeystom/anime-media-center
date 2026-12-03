@@ -154,6 +154,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('notification:os-clicked', handler);
     return () => ipcRenderer.removeListener('notification:os-clicked', handler);
   },
+  onLibraryUpdated: (callback: (payload: { folderPath?: string | null; anilistId?: number | null; reason?: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { folderPath?: string | null; anilistId?: number | null; reason?: string }) => callback(payload);
+    ipcRenderer.on('library:updated', handler);
+    return () => ipcRenderer.removeListener('library:updated', handler);
+  },
   syncPlayerCursor: () => {
     ipcRenderer.send('player:sync-cursor');
   },
@@ -170,9 +175,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   warmRemoteEpisodes: (anilistId: number) => {
     ipcRenderer.send('metadata:remote-episodes-warm', anilistId);
   },
+  warmCatalogDetails: (anilistId: number) => {
+    ipcRenderer.send('catalog:details-warm', anilistId);
+  },
   // Catalog & Metadata Service
   getCatalogTrending: () => ipcRenderer.invoke('catalog:trending'),
   getCatalogSeason: () => ipcRenderer.invoke('catalog:season'),
+  getCatalogJustAired: () => ipcRenderer.invoke('catalog:just-aired'),
   getCatalogAllTime: () => ipcRenderer.invoke('catalog:all-time'),
   getCatalogGenrePicks: () => ipcRenderer.invoke('catalog:genre-picks'),
   getAiringSchedule: (weekOffset?: number) => ipcRenderer.invoke('catalog:airing-schedule', weekOffset),
@@ -197,6 +206,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getCachedHeroBanners: () => ipcRenderer.invoke('metadata:hero-banners-cache'),
   saveCachedHeroBanner: (anilistId: number, bannerUrl: string) => ipcRenderer.invoke('metadata:hero-banner-save', anilistId, bannerUrl),
   getFastHeroBannerSources: (anilistId: number) => ipcRenderer.invoke('metadata:hero-banner-sources', anilistId),
+  onFribbReady: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('metadata:fribb-ready', listener);
+    return () => ipcRenderer.removeListener('metadata:fribb-ready', listener);
+  },
   // User Library
   getUserLibrary: () => ipcRenderer.invoke('user-library:get-all'),
   setUserLibraryStatus: (

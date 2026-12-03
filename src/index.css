@@ -513,7 +513,7 @@ canvas.JASSUB {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 1.5px;
+  padding: 1px;
   overflow: hidden;
   pointer-events: none;
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
@@ -526,10 +526,37 @@ canvas.JASSUB {
      at diagonal rotation angles, which reads as a flickering/jerky beam. */
   position: absolute;
   inset: -100%;
-  background: conic-gradient(from 0deg, transparent 0deg, transparent 250deg, #FF1E6D 312deg, #FF9DBB 348deg, transparent 360deg);
-  animation: download-beam-spin 2.6s linear infinite;
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 30, 109, 0.10) 0deg,
+    rgba(255, 30, 109, 0.10) 245deg,
+    rgba(163, 18, 70, 0.42) 288deg,
+    rgba(255, 30, 109, 0.78) 326deg,
+    rgba(253, 164, 175, 0.68) 346deg,
+    rgba(255, 30, 109, 0.10) 360deg
+  );
+  animation: download-beam-spin 6.5s linear infinite;
   will-change: transform;
   backface-visibility: hidden;
+}
+.download-beam-arc--active {
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 255, 255, 0.08) 0deg,
+    rgba(255, 255, 255, 0.08) 250deg,
+    rgba(255, 210, 224, 0.35) 300deg,
+    rgba(255, 232, 240, 0.68) 338deg,
+    rgba(255, 255, 255, 0.08) 360deg
+  );
+}
+@media (prefers-reduced-motion: reduce) {
+  .download-beam-arc {
+    animation: none;
+    background: rgba(255, 30, 109, 0.32);
+  }
+  .download-beam-arc--active {
+    background: rgba(255, 255, 255, 0.3);
+  }
 }
 
 /* Release Notes rich content formatting (GitHub-style Markdown / HTML in Updater) */

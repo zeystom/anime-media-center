@@ -24,8 +24,19 @@ const MIN_USABLE_WIDTH = 400
 const MIN_USABLE_HEIGHT = 200
 const PROBE_TIMEOUT_MS = 8000
 
+interface ProbeResult {
+  dim: BannerDimensions | null
+  timedOut: boolean
+}
+
+interface SharedProbeEntry {
+  promise: Promise<ProbeResult>
+  refCount: number
+  abortIfUnused: () => void
+}
+
 const dimensionCache = new Map<string, BannerDimensions | null>()
-const dimensionInFlight = new Map<string, Promise<{ dim: BannerDimensions | null; timedOut: boolean }>>()
+const dimensionInFlight = new Map<string, SharedProbeEntry>()
 const resolvedBannerByAnimeId = new Map<number, string>()
 const liveBannerByAnimeId = new Map<number, string | null>()
 
@@ -247,44 +258,293 @@ export function selectBestHeroBanner(
   return valid[0].candidate.url
 }
 
-function probeBrowserImage(url: string): Promise<{ dim: BannerDimensions | null; timedOut: boolean }> {
+function acquireProbeHandle(url: string): { promise: Promise<ProbeResult>; release: () => void } {
   if (dimensionCache.has(url)) {
-    return Promise.resolve({ dim: dimensionCache.get(url) ?? null, timedOut: false })
+    return {
+      promise: Promise.resolve({ dim: dimensionCache.get(url) ?? null, timedOut: false }),
+      release: () => {},
+    }
   }
   const existing = dimensionInFlight.get(url)
-  if (existing) return existing
+  if (existing) {
+    existing.refCount++
+    let released = false
+    return {
+      promise: existing.promise,
+      release: () => {
+        if (released) return
+        released = true
+        existing.refCount = Math.max(0, existing.refCount - 1)
+        if (existing.refCount === 0) existing.abortIfUnused()
+      },
+    }
+  }
 
-  const promise = new Promise<{ dim: BannerDimensions | null; timedOut: boolean }>((resolve) => {
+  let abortFn = () => {}
+  const promise = new Promise<ProbeResult>((resolve) => {
     if (typeof Image === 'undefined') {
       resolve({ dim: null, timedOut: false })
       return
     }
     let done = false
     const img = new Image()
-    const finish = (dim: BannerDimensions | null, timedOut: boolean) => {
+    const finish = (dim: BannerDimensions | null, timedOut: boolean, cacheResult: boolean) => {
       if (done) return
       done = true
       window.clearTimeout(timer)
-      dimensionInFlight.delete(url)
+      if (dimensionInFlight.get(url)?.promise === promise) {
+        dimensionInFlight.delete(url)
+      }
       // Only cache definitive results (loaded or explicit 404); transient
-      // startup timeouts must never blacklist a good HD host for the session.
-      if (!timedOut) {
+      // startup timeouts or canceled probes must never blacklist an HD host.
+      if (cacheResult && !timedOut) {
         dimensionCache.set(url, dim)
       }
       resolve({ dim, timedOut })
     }
-    const timer = window.setTimeout(() => finish(null, true), PROBE_TIMEOUT_MS)
+    abortFn = () => {
+      if (done) return
+      img.onload = null
+      img.onerror = null
+      img.src = ''
+      finish(null, true, false)
+    }
+    const timer = window.setTimeout(() => finish(null, true, false), PROBE_TIMEOUT_MS)
     img.onload = () => {
       const w = img.naturalWidth
       const h = img.naturalHeight
-      finish(w > 0 && h > 0 ? { w, h } : null, false)
+      if (w > 0 && h > 0) {
+        finish({ w, h }, false, true)
+      } else {
+        finish(null, false, true)
+      }
     }
-    img.onerror = () => finish(null, false)
+    img.onerror = () => finish(null, false, true)
     img.src = url
   })
 
-  dimensionInFlight.set(url, promise)
-  return promise
+  const entry: SharedProbeEntry = {
+    promise,
+    refCount: 1,
+    abortIfUnused: abortFn,
+  }
+  dimensionInFlight.set(url, entry)
+
+  let released = false
+  return {
+    promise,
+    release: () => {
+      if (released) return
+      released = true
+      entry.refCount = Math.max(0, entry.refCount - 1)
+      if (entry.refCount === 0) entry.abortIfUnused()
+    },
+  }
+}
+
+function isUsableHdBanner(dim: BannerDimensions | null | undefined): dim is BannerDimensions {
+  return Boolean(
+    dim &&
+      dim.w >= MIN_USABLE_WIDTH &&
+      dim.h >= MIN_USABLE_HEIGHT &&
+      dim.w >= dim.h &&
+      isWidescreenHd(dim),
+  )
+}
+
+export interface SmartBannerResolution {
+  winner: string | null
+  winnerIsClean: boolean
+}
+
+export type CandidateProbeFn = (url: string) => { promise: Promise<ProbeResult>; release: () => void }
+
+/**
+ * Staged early-exit candidate resolver: probes at most 2 candidates at a time
+ * in priority order (staggered to avoid saturating slow connections), and
+ * resolves immediately once the highest-priority valid HD widescreen banner lands.
+ */
+export async function probeCandidatesSmart(
+  candidates: HeroBannerCandidate[],
+  options?: {
+    probeFn?: CandidateProbeFn
+    staggerMs?: number
+    maxConcurrent?: number
+    isCancelled?: () => boolean
+  },
+): Promise<SmartBannerResolution> {
+  if (candidates.length === 0) return { winner: null, winnerIsClean: false }
+
+  const ordered = [...candidates].sort((a, b) => {
+    if (a.scope !== b.scope) return a.scope === 'season' ? -1 : 1
+    return a.order - b.order
+  })
+  const probeFn = options?.probeFn ?? acquireProbeHandle
+  const staggerMs = options?.staggerMs ?? 300
+  const maxConcurrent = Math.max(1, options?.maxConcurrent ?? 2)
+
+  const settled: Array<ProbeResult | null> = new Array(ordered.length).fill(null)
+  const releases: Array<(() => void) | null> = new Array(ordered.length).fill(null)
+
+  for (let i = 0; i < ordered.length; i++) {
+    if (dimensionCache.has(ordered[i].url)) {
+      settled[i] = { dim: dimensionCache.get(ordered[i].url) ?? null, timedOut: false }
+    }
+  }
+
+  const findEarlyWinnerIndex = (): number => {
+    for (let i = 0; i < ordered.length; i++) {
+      const entry = settled[i]
+      if (!entry || entry.timedOut) return -1
+      if (isUsableHdBanner(entry.dim)) return i
+    }
+    return -1
+  }
+
+  const initialWinnerIdx = findEarlyWinnerIndex()
+  if (initialWinnerIdx >= 0) {
+    return { winner: ordered[initialWinnerIdx].url, winnerIsClean: true }
+  }
+  if (settled.every((entry) => entry !== null)) {
+    const dimMap = new Map<string, BannerDimensions | null>(
+      ordered.map((c, idx) => [c.url, settled[idx]?.dim ?? null]),
+    )
+    const winner = selectBestHeroBanner(ordered, dimMap)
+    const winnerDim = winner ? dimMap.get(winner) ?? null : null
+    return { winner, winnerIsClean: Boolean(winner && isUsableHdBanner(winnerDim)) }
+  }
+
+  return new Promise<SmartBannerResolution>((resolve) => {
+    let finished = false
+    let inFlightCount = 0
+    let nextToStart = 0
+    let lastStartedAt = 0
+    let staggerTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearStagger = () => {
+      if (staggerTimer != null) {
+        clearTimeout(staggerTimer)
+        staggerTimer = null
+      }
+    }
+
+    const releaseRemainingAfter = (cutoffIndex: number) => {
+      for (let j = cutoffIndex + 1; j < releases.length; j++) {
+        releases[j]?.()
+        releases[j] = null
+      }
+    }
+
+    const finishWith = (result: SmartBannerResolution, cutoffIndex: number) => {
+      if (finished) return
+      finished = true
+      clearStagger()
+      releaseRemainingAfter(cutoffIndex)
+      resolve(result)
+    }
+
+    const firstSettledHdIndex = (): number => {
+      for (let i = 0; i < ordered.length; i++) {
+        if (isUsableHdBanner(settled[i]?.dim)) return i
+      }
+      return ordered.length
+    }
+
+    const evaluate = () => {
+      if (finished) return
+      if (options?.isCancelled?.()) {
+        finishWith({ winner: null, winnerIsClean: false }, -1)
+        return
+      }
+
+      const earlyIdx = findEarlyWinnerIndex()
+      if (earlyIdx >= 0) {
+        finishWith({ winner: ordered[earlyIdx].url, winnerIsClean: true }, earlyIdx)
+        return
+      }
+
+      const hdCutoff = firstSettledHdIndex()
+      const allRelevantSettled = settled.slice(0, hdCutoff).every((entry) => entry !== null)
+      if (allRelevantSettled) {
+        const timedOutUrls = new Set<string>()
+        const dimMap = new Map<string, BannerDimensions | null>()
+        for (let i = 0; i < hdCutoff; i++) {
+          const entry = settled[i]
+          if (entry?.timedOut) timedOutUrls.add(ordered[i].url)
+          dimMap.set(ordered[i].url, entry?.dim ?? null)
+        }
+        if (hdCutoff < ordered.length && settled[hdCutoff]) {
+          dimMap.set(ordered[hdCutoff].url, settled[hdCutoff]!.dim)
+        }
+        const winner = selectBestHeroBanner(ordered.slice(0, Math.min(ordered.length, hdCutoff + 1)), dimMap)
+        const winnerDim = winner ? dimMap.get(winner) ?? null : null
+        const winnerCandidate = winner ? ordered.find((c) => c.url === winner) ?? null : null
+        const higherSeasonTimedOut = Boolean(
+          winnerCandidate &&
+            ordered.some(
+              (c) => timedOutUrls.has(c.url) && c.scope === 'season' && c.order < winnerCandidate.order,
+            ),
+        )
+        const winnerIsClean = Boolean(
+          winner &&
+            isUsableHdBanner(winnerDim) &&
+            !higherSeasonTimedOut,
+        )
+        finishWith({ winner, winnerIsClean }, hdCutoff)
+        return
+      }
+
+      pump()
+    }
+
+    const launchIndex = (idx: number) => {
+      inFlightCount++
+      lastStartedAt = Date.now()
+      const handle = probeFn(ordered[idx].url)
+      releases[idx] = handle.release
+      void handle.promise.then((res) => {
+        releases[idx] = null
+        inFlightCount = Math.max(0, inFlightCount - 1)
+        if (finished) return
+        settled[idx] = res
+        if (inFlightCount === 0) clearStagger()
+        evaluate()
+      })
+    }
+
+    const pump = () => {
+      if (finished) return
+      if (options?.isCancelled?.()) {
+        finishWith({ winner: null, winnerIsClean: false }, -1)
+        return
+      }
+      const hdCutoff = firstSettledHdIndex()
+      if (hdCutoff < ordered.length) {
+        releaseRemainingAfter(hdCutoff)
+      }
+      while (!finished && inFlightCount < maxConcurrent && nextToStart < hdCutoff) {
+        const idx = nextToStart
+        if (settled[idx] !== null) {
+          nextToStart++
+          continue
+        }
+        const elapsed = Date.now() - lastStartedAt
+        if (inFlightCount > 0 && staggerMs > 0 && elapsed < staggerMs) {
+          if (staggerTimer == null) {
+            staggerTimer = setTimeout(() => {
+              staggerTimer = null
+              pump()
+            }, staggerMs - elapsed)
+          }
+          break
+        }
+        nextToStart++
+        launchIndex(idx)
+      }
+    }
+
+    pump()
+  })
 }
 
 interface UseResolvedHeroBannerParams {
@@ -363,29 +623,10 @@ export function useResolvedHeroBanner({
     const snapshotId = anilistId
     const snapshotTick = cacheTick
 
-    void Promise.all(
-      snapshotCandidates.map(async (c) => ({ url: c.url, ...(await probeBrowserImage(c.url)) })),
-    ).then((entries) => {
+    void probeCandidatesSmart(snapshotCandidates, {
+      isCancelled: () => cancelled || !mountedRef.current,
+    }).then(({ winner, winnerIsClean }) => {
       if (cancelled || !mountedRef.current) return
-      const timedOutUrls = new Set(entries.filter((entry) => entry.timedOut).map((entry) => entry.url))
-      const dimMap = new Map<string, BannerDimensions | null>(
-        entries.map((entry) => [entry.url, entry.dim]),
-      )
-      const winner = selectBestHeroBanner(snapshotCandidates, dimMap)
-      const winnerDim = winner ? dimMap.get(winner) ?? null : null
-      const winnerCandidate = winner ? snapshotCandidates.find((c) => c.url === winner) ?? null : null
-      const higherSeasonTimedOut = Boolean(
-        winnerCandidate &&
-          snapshotCandidates.some(
-            (c) => timedOutUrls.has(c.url) && c.scope === 'season' && c.order < winnerCandidate.order,
-          ),
-      )
-      // Persist on disk only when no higher-priority season candidate timed out
-      // and the winner isn't a degraded fallback caused by a timeout.
-      const winnerIsClean = Boolean(
-        winner &&
-          (timedOutUrls.size === 0 || (winnerDim && isWidescreenHd(winnerDim) && !higherSeasonTimedOut)),
-      )
       if (snapshotId != null && winner && winnerIsClean) {
         resolvedBannerByAnimeId.set(snapshotId, winner)
         void window.electronAPI?.saveCachedHeroBanner?.(snapshotId, winner).catch(() => {})
@@ -419,6 +660,17 @@ export function useResolvedHeroBanner({
     return { bannerUrl: resolvedState.url, ready: true }
   }
 
+  if (resolvedState && resolvedState.anilistId === anilistId && resolvedState.url) {
+    return { bannerUrl: resolvedState.url, ready: false }
+  }
+
+  if (anilistId != null) {
+    const liveUrl = liveBannerByAnimeId.get(anilistId)
+    if (liveUrl) {
+      return { bannerUrl: liveUrl, ready: false }
+    }
+  }
+
   return { bannerUrl: null, ready: false }
 }
 
@@ -447,26 +699,7 @@ export async function prefetchHeroBanner(
 
   const task = (async () => {
     try {
-      const entries = await Promise.all(
-        candidates.map(async (c) => ({ url: c.url, ...(await probeBrowserImage(c.url)) })),
-      )
-      const timedOutUrls = new Set(entries.filter((entry) => entry.timedOut).map((entry) => entry.url))
-      const dimMap = new Map<string, BannerDimensions | null>(
-        entries.map((entry) => [entry.url, entry.dim]),
-      )
-      const winner = selectBestHeroBanner(candidates, dimMap)
-      const winnerDim = winner ? dimMap.get(winner) ?? null : null
-      const winnerCandidate = winner ? candidates.find((c) => c.url === winner) ?? null : null
-      const higherSeasonTimedOut = Boolean(
-        winnerCandidate &&
-          candidates.some(
-            (c) => timedOutUrls.has(c.url) && c.scope === 'season' && c.order < winnerCandidate.order,
-          ),
-      )
-      const winnerIsClean = Boolean(
-        winner &&
-          (timedOutUrls.size === 0 || (winnerDim && isWidescreenHd(winnerDim) && !higherSeasonTimedOut)),
-      )
+      const { winner, winnerIsClean } = await probeCandidatesSmart(candidates)
       if (winner && winnerIsClean) {
         resolvedBannerByAnimeId.set(anilistId, winner)
         void window.electronAPI?.saveCachedHeroBanner?.(anilistId, winner).catch(() => {})

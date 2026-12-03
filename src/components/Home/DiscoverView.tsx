@@ -195,6 +195,7 @@ const POPULAR_STUDIOS = [
 const SORTS: Array<{ value: DiscoverSort; label: string }> = [
   { value: 'POPULARITY_DESC', label: 'Popularity' },
   { value: 'TRENDING_DESC', label: 'Trending' },
+  { value: 'RECENTLY_AIRED', label: 'Recently finished' },
   { value: 'SCORE_DESC', label: 'Score' },
   { value: 'TITLE_ROMAJI', label: 'Title A–Z' },
   { value: 'RECOMMENDATION', label: 'For you (Recommended)' },
@@ -321,6 +322,9 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
       } else if (initialMode === 'trending') {
         setSeasonFilterEnabled(false)
         setSort('TRENDING_DESC')
+      } else if (initialMode === 'justAired') {
+        setSeasonFilterEnabled(false)
+        setSort('RECENTLY_AIRED')
       } else if (initialMode === 'recommended') {
         setSeasonFilterEnabled(false)
         setSort('RECOMMENDATION')
@@ -567,11 +571,13 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
     ? 'search'
     : sort === 'RECOMMENDATION'
       ? 'recommended'
-      : seasonFilterEnabled
-        ? 'season'
-        : sort === 'TRENDING_DESC'
-          ? 'trending'
-          : 'popular'
+      : sort === 'RECENTLY_AIRED'
+        ? 'justAired'
+        : seasonFilterEnabled
+          ? 'season'
+          : sort === 'TRENDING_DESC'
+            ? 'trending'
+            : 'popular'
 
   const requestParams = useMemo<DiscoverCatalogParams>(() => ({
     mode: effectiveMode,
@@ -1164,10 +1170,16 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
             <SelectField label="Minimum score" value={String(minScore)} onChange={(value) => setMinScore(Number(value))}
               options={[{ value: '0', label: 'Any score' }, ...[60, 70, 75, 80, 85, 90].map((value) => ({ value: String(value), label: `${value}+ / 100` }))]}
             />
-            <SelectField label="Sort by" value={sort} onChange={(value) => setSort(value as DiscoverSort)}
+            <SelectField label="Sort by" value={sort} onChange={(value) => {
+              const nextSort = value as DiscoverSort
+              setSort(nextSort)
+              if (nextSort === 'RECENTLY_AIRED') {
+                setSeasonFilterEnabled(false)
+              }
+            }}
               options={SORTS.filter((entry) => {
                 if (entry.value === 'SEARCH_MATCH') return Boolean(debouncedQuery) && !selectedStudio
-                if (entry.value === 'RECOMMENDATION') return !debouncedQuery
+                if (entry.value === 'RECOMMENDATION' || entry.value === 'RECENTLY_AIRED') return !debouncedQuery
                 return true
               }).map((entry) => ({ value: entry.value, label: entry.label }))}
             />
@@ -1244,7 +1256,9 @@ const DiscoverViewImpl: React.FC<DiscoverViewProps> = ({
                 ? `Results for “${debouncedQuery}”`
                 : sort === 'RECOMMENDATION'
                   ? (seasonFilterEnabled ? `Recommended in ${selectedSeasonLabel}` : 'Recommended for you')
-                  : seasonFilterEnabled
+                  : sort === 'RECENTLY_AIRED'
+                    ? (seasonFilterEnabled ? `Recently finished in ${selectedSeasonLabel}` : 'Recently finished')
+                    : seasonFilterEnabled
                     ? `${selectedSeasonLabel} anime`
                     : sort === 'TRENDING_DESC'
                       ? 'Trending anime'

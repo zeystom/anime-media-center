@@ -24,6 +24,7 @@ export interface AnimeCardProps {
   badgeState?: LocalBadgeState | null
   /** Show AniList release state, format, and airing episode progress. */
   showCatalogBadges?: boolean
+  eagerImage?: boolean
   ageRating?: string | null
   ageRatingLoaded?: boolean
   titleLanguage?: TitleLanguagePreference
@@ -43,7 +44,7 @@ function formatAgeRating(value: string | null): { label: string; description: st
  * chip, optional local-status badges over a subtle bottom gradient, and a
  * two-line clamped title underneath.
  */
-const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, showCatalogBadges = false, ageRating = null, ageRatingLoaded = false, titleLanguage = 'english', onClick }) => {
+const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, showCatalogBadges = false, eagerImage = false, ageRating = null, ageRatingLoaded = false, titleLanguage = 'english', onClick }) => {
   const [imgError, setImgError] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
   const [hoverMounted, setHoverMounted] = useState(false)
@@ -135,7 +136,7 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
       if (item.anilistId != null && !warmTimer.current) {
         warmTimer.current = setTimeout(() => {
           warmTimer.current = null
-          window.electronAPI?.warmRemoteEpisodes?.(item.anilistId as number)
+          preloadHoverBanner(item.bannerUrl || item.trailer?.thumbnail)
         }, 200)
       }
       if (hoverMountedRef.current) {
@@ -143,10 +144,10 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
         return
       }
       if (!hoverOpenRef.current && !hoverOpenTimer.current) {
-        preloadHoverBanner(item.bannerUrl || item.trailer?.thumbnail)
         hoverOpenTimer.current = setTimeout(() => {
           hoverOpenTimer.current = null
           if (!isPrimaryPointerDown() && !isScrollActive() && isPointerOverElement(cardRef.current)) {
+            preloadHoverBanner(item.bannerUrl || item.trailer?.thumbnail)
             setHoverMounted(true)
             setHoverOpen(true)
           }
@@ -171,6 +172,10 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
     }
   }, [cancelWarm, clearHoverTimers])
 
+
+  useEffect(() => {
+    setImgError(false)
+  }, [item.posterUrl])
 
   const showImage = !!item.posterUrl && !imgError
   const normalizedAgeRating = formatAgeRating(ageRating)
@@ -261,13 +266,20 @@ const AnimeCardImpl: React.FC<AnimeCardProps> = ({ item, badgeState = null, show
       }}
       className="anime-card group w-[180px] shrink-0 cursor-pointer transition-transform duration-150 hover:-translate-y-0.5 xl:w-[192px]"
     >
-      <div className="relative aspect-[2/3] overflow-hidden rounded-2xl border border-white/[0.09] bg-zinc-900 shadow-md shadow-black/25 transition-colors group-hover:border-rose-300/40">
+      <div
+        className="relative aspect-[2/3] overflow-hidden rounded-2xl border border-white/[0.09] bg-zinc-900 shadow-md shadow-black/25 transition-colors group-hover:border-rose-300/40"
+        style={{
+          background: item.coverColor
+            ? `linear-gradient(160deg, ${item.coverColor}30 0%, rgba(18, 13, 26, 0.92) 100%)`
+            : 'linear-gradient(160deg, rgba(255, 255, 255, 0.045) 0%, rgba(16, 12, 24, 0.94) 100%)',
+        }}
+      >
         {showImage ? (
           <FadeImage
             src={item.posterUrl || ''}
             alt={displayTitle}
             draggable={false}
-            loading="lazy"
+            loading={eagerImage ? 'eager' : 'lazy'}
             decoding="async"
             onError={() => setImgError(true)}
             className="w-full h-full object-cover group-hover:scale-105"

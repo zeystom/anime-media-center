@@ -17,6 +17,7 @@ const EMPTY_RAIL_ITEMS: RailItem[] = [];
 const EMPTY_HISTORY: Record<string, PlaybackProgress> = {};
 const EMPTY_USER_ENTRIES: Record<number, UserLibraryEntry> = {};
 const EMPTY_FOLLOWED: FollowedAnime[] = [];
+const HOME_GENRE_TITLES = ['Action', 'Fantasy', 'Comedy', 'Drama', 'Sci-Fi'] as const;
 const NO_STATUS = () => null;
 
 export interface DiscoverNavigationTarget {
@@ -107,13 +108,15 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   const allTimeRef = useRef<HTMLDivElement | null>(null);
 
   const trendingVisible = useRevealWhenNear(trendingRef, '500px 0px', libraryReady);
-  const genresVisible = useRevealWhenNear(genresRef, '500px 0px', libraryReady);
-  const allTimeVisible = useRevealWhenNear(allTimeRef, '500px 0px', libraryReady);
+  const genresVisible = useRevealWhenNear(genresRef, '1200px 0px', libraryReady);
+  const allTimeVisible = useRevealWhenNear(allTimeRef, '1200px 0px', libraryReady);
 
   const season = useCatalogSection('season', true);
+  const justAired = useCatalogSection('justAired', libraryReady);
   const trending = useCatalogSection('trending', trendingVisible || shouldShowHero);
-  const genrePicks = useGenrePicks(genresVisible);
-  const allTime = useCatalogSection('allTime', allTimeVisible);
+  const belowFoldReady = libraryReady && !season.loading && !trending.loading;
+  const genrePicks = useGenrePicks(genresVisible || belowFoldReady);
+  const allTime = useCatalogSection('allTime', allTimeVisible || belowFoldReady);
 
   const heroSlides = useMemo(
     () =>
@@ -195,6 +198,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   }, [effectiveUpNext, sortedFolders, onSelectLocalFolder]);
 
   const handleSeeSeason = useCallback(() => onOpenDiscover({ mode: 'season' }), [onOpenDiscover]);
+  const handleSeeJustAired = useCallback(() => onOpenDiscover({ mode: 'justAired' }), [onOpenDiscover]);
   const handleSeeTrending = useCallback(() => onOpenDiscover({ mode: 'trending' }), [onOpenDiscover]);
   const handleSeeAllTime = useCallback(() => onOpenDiscover({ mode: 'popular' }), [onOpenDiscover]);
   const genreSeeMoreCallbacks = useMemo(
@@ -247,6 +251,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           title="Popular This Season"
           items={season.items}
           loading={season.loading}
+          priorityImages
           emptyHint="Nothing popular this season yet"
           onSelect={onSelectCatalogItem}
           onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
@@ -254,11 +259,24 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           onSeeMore={handleSeeSeason}
         />
 
+        <CatalogRail
+          title="Recently Finished"
+          items={justAired.items}
+          loading={justAired.loading}
+          priorityImages
+          emptyHint="No recently finished anime yet"
+          onSelect={onSelectCatalogItem}
+          onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
+          statusFor={effectiveStatusFor}
+          onSeeMore={handleSeeJustAired}
+        />
+
         <div ref={trendingRef}>
           <CatalogRail
             title="Trending Now"
             items={trending.items}
             loading={trending.loading}
+            priorityImages
             emptyHint="Nothing trending right now"
             onSelect={onSelectCatalogItem}
             onWatchTrailer={onWatchTrailer ? handleRailWatchTrailer : undefined}
@@ -268,8 +286,17 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         </div>
 
         <div ref={genresRef}>
-          {(!genresVisible || (genrePicks.loading && visibleGenreRails.length === 0)) ? (
-            <div className="mb-10 h-[340px]" aria-hidden="true" />
+          {visibleGenreRails.length === 0 && (genrePicks.loading || (!genresVisible && !belowFoldReady)) ? (
+            HOME_GENRE_TITLES.map((genre) => (
+              <CatalogRail
+                key={`genre-skeleton-${genre}`}
+                title={genre}
+                items={EMPTY_RAIL_ITEMS}
+                loading
+                onSelect={onSelectCatalogItem}
+                statusFor={effectiveStatusFor}
+              />
+            ))
           ) : (
             visibleGenreRails.map((rail) => (genrePicks.loading || rail.items.length > 0) && (
               <CatalogRail

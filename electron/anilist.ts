@@ -35,7 +35,7 @@ export interface AniListMedia {
   countryOfOrigin: string | null;
   title: AniListTitle | null;
   synonyms: string[] | null;
-  coverImage: { extraLarge: string | null; large: string | null } | null;
+  coverImage: { extraLarge: string | null; large: string | null; color?: string | null } | null;
   bannerImage: string | null;
   trailer?: { id: string | null; site: string | null; thumbnail: string | null } | null;
   description: string | null;
@@ -52,6 +52,7 @@ export interface AniListMedia {
   season: string | null;
   seasonYear: number | null;
   startDate: AniListDate | null;
+  endDate?: AniListDate | null;
   nextAiringEpisode: AniListNextAiringEpisode | null;
   studios: { nodes: { id?: number; name: string; isAnimationStudio?: boolean | null }[] } | null;
   allStudios?: { nodes: { id?: number; name: string; isAnimationStudio?: boolean | null }[] } | null;
@@ -106,12 +107,13 @@ interface GraphQLResponse<T> {
 }
 
 const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
-// AniList rate limit is ~30 req/min; 1100ms spacing keeps us just under it.
-// Overridable via ANILIST_MIN_SPACING_MS (mainly for fast offline test runs).
+// AniList rate limit is ~30 req/min; overridable via ANILIST_MIN_SPACING_MS
+// (mainly for fast offline test runs).
 const parsedSpacing = parseInt(process.env.ANILIST_MIN_SPACING_MS || '', 10);
-const MIN_REQUEST_SPACING_MS = Number.isFinite(parsedSpacing) && parsedSpacing >= 0 ? parsedSpacing : 1100;
+const EXPLICIT_SPACING_MS = Number.isFinite(parsedSpacing) && parsedSpacing >= 0 ? parsedSpacing : null;
+const MIN_REQUEST_SPACING_MS = EXPLICIT_SPACING_MS ?? 1100;
 const REQUEST_TIMEOUT_MS = 8000;
-const MAX_RETRY_AFTER_MS = 10000;
+const MAX_RETRY_AFTER_MS = 15000;
 const DEFAULT_RETRY_AFTER_MS = 2000;
 const MAX_PER_PAGE = 50; // AniList hard cap for Page.perPage
 const MAX_AIRING_SCHEDULE_PAGES = 20; // safety cap for the pagination loop
@@ -130,6 +132,7 @@ const MEDIA_FIELDS_FRAGMENT = `
     coverImage {
       extraLarge
       large
+      color
     }
     bannerImage
     trailer {
@@ -156,6 +159,11 @@ const MEDIA_FIELDS_FRAGMENT = `
     isAdult
     season
     startDate {
+      year
+      month
+      day
+    }
+    endDate {
       year
       month
       day
@@ -233,15 +241,89 @@ const DISCOVER_QUERY = `
   ${MEDIA_FIELDS_FRAGMENT}
 `;
 
-const AIRING_SCHEDULE_QUERY = `
-  query ($airingAt_greater: Int, $airingAt_lesser: Int, $page: Int, $perPage: Int) {
-    Page(page: $page, perPage: $perPage) {
+const SCHEDULE_MEDIA_FIELDS_FRAGMENT = `
+  fragment ScheduleMediaFields on Media {
+    id
+    idMal
+    countryOfOrigin
+    isAdult
+    title {
+      romaji
+      english
+    }
+    coverImage {
+      extraLarge
+      large
+      color
+    }
+    bannerImage
+    nextAiringEpisode {
+      episode
+    }
+  }
+`;
+
+const AIRING_SCHEDULE_BATCH_QUERY = `
+  query ($airingAt_greater: Int, $airingAt_lesser: Int, $page: Int, $page1: Int, $page2: Int, $page3: Int, $perPage: Int) {
+    Page: Page(page: $page, perPage: $perPage) {
+      pageInfo { hasNextPage }
       airingSchedules(airingAt_greater: $airingAt_greater, airingAt_lesser: $airingAt_lesser) {
         episode
         airingAt
         media {
-          ...MediaFields
+          ...ScheduleMediaFields
         }
+      }
+    }
+    p1: Page(page: $page1, perPage: $perPage) {
+      pageInfo { hasNextPage }
+      airingSchedules(airingAt_greater: $airingAt_greater, airingAt_lesser: $airingAt_lesser) {
+        episode
+        airingAt
+        media {
+          ...ScheduleMediaFields
+        }
+      }
+    }
+    p2: Page(page: $page2, perPage: $perPage) {
+      pageInfo { hasNextPage }
+      airingSchedules(airingAt_greater: $airingAt_greater, airingAt_lesser: $airingAt_lesser) {
+        episode
+        airingAt
+        media {
+          ...ScheduleMediaFields
+        }
+      }
+    }
+    p3: Page(page: $page3, perPage: $perPage) {
+      pageInfo { hasNextPage }
+      airingSchedules(airingAt_greater: $airingAt_greater, airingAt_lesser: $airingAt_lesser) {
+        episode
+        airingAt
+        media {
+          ...ScheduleMediaFields
+        }
+      }
+    }
+  }
+  ${SCHEDULE_MEDIA_FIELDS_FRAGMENT}
+`;
+
+const RECENTLY_FINISHED_BATCH_QUERY = `
+  query ($endDateLesser: FuzzyDateInt, $perPage: Int) {
+    Page: Page(page: 1, perPage: $perPage) {
+      media(type: ANIME, status: FINISHED, format_not: MUSIC, countryOfOrigin: JP, isAdult: false, endDate_lesser: $endDateLesser, sort: [END_DATE_DESC, POPULARITY_DESC]) {
+        ...MediaFields
+      }
+    }
+    p1: Page(page: 2, perPage: $perPage) {
+      media(type: ANIME, status: FINISHED, format_not: MUSIC, countryOfOrigin: JP, isAdult: false, endDate_lesser: $endDateLesser, sort: [END_DATE_DESC, POPULARITY_DESC]) {
+        ...MediaFields
+      }
+    }
+    p2: Page(page: 3, perPage: $perPage) {
+      media(type: ANIME, status: FINISHED, format_not: MUSIC, countryOfOrigin: JP, isAdult: false, endDate_lesser: $endDateLesser, sort: [END_DATE_DESC, POPULARITY_DESC]) {
+        ...MediaFields
       }
     }
   }
@@ -405,30 +487,109 @@ const FRANCHISE_MEDIA_QUERY = `
   ${MEDIA_FIELDS_FRAGMENT}
 `;
 
-// --- Serialized request queue ----------------------------------------------
+// --- Prioritized, spacing-aware request queue -------------------------------
 
-let queueTail: Promise<unknown> = Promise.resolve();
+export type AniListRequestPriority = 'high' | 'normal' | 'low';
+
+interface QueuedTask<T> {
+  priority: AniListRequestPriority;
+  task: () => Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+const RATE_LIMIT_WINDOW_MS = 65_000;
+let observedRateLimitRemaining: number | null = null;
+let observedRateLimitResetAt = 0;
+let observedRateLimitAt = 0;
+let globalRateLimitedUntil = 0;
+
+export function resetAniListRateLimitState(): void {
+  observedRateLimitRemaining = null;
+  observedRateLimitResetAt = 0;
+  observedRateLimitAt = 0;
+  globalRateLimitedUntil = 0;
+}
+
+function computeAdaptiveSpacingMs(priority: AniListRequestPriority): number {
+  if (EXPLICIT_SPACING_MS !== null) return EXPLICIT_SPACING_MS;
+  const now = Date.now();
+  if (observedRateLimitAt > 0 && now - observedRateLimitAt > RATE_LIMIT_WINDOW_MS) {
+    observedRateLimitRemaining = null;
+    observedRateLimitResetAt = 0;
+  }
+  const rem = observedRateLimitRemaining;
+  if (rem === null || rem > 12) {
+    return priority === 'low' ? 1600 : 320;
+  }
+  if (rem > 5) {
+    return priority === 'low' ? 2400 : 1200;
+  }
+  if (observedRateLimitResetAt > now) {
+    const remainingMs = observedRateLimitResetAt - now;
+    if (rem === 0) {
+      return Math.min(remainingMs + 250, MAX_RETRY_AFTER_MS);
+    }
+    return Math.max(2000, Math.min(Math.ceil(remainingMs / Math.max(1, rem)), 6000));
+  }
+  return priority === 'low' ? 3500 : 2200;
+}
+
+const pendingQueues: Record<AniListRequestPriority, QueuedTask<any>[]> = {
+  high: [],
+  normal: [],
+  low: [],
+};
+let queueRunning = false;
 let lastRequestStartedAt = 0;
 
-/**
- * Runs `task` in a serialized queue, waiting until at least
- * MIN_REQUEST_SPACING_MS elapsed since the previous request started. Queue
- * chain errors are swallowed so one failing request cannot stall later ones.
- */
-function enqueueRequest<T>(task: () => Promise<T>): Promise<T> {
-  const result = queueTail.then(async () => {
-    const waitMs = lastRequestStartedAt + MIN_REQUEST_SPACING_MS - Date.now();
-    if (waitMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
+function dequeueNextTask(): QueuedTask<any> | undefined {
+  return pendingQueues.high.shift() ?? pendingQueues.normal.shift() ?? pendingQueues.low.shift();
+}
+
+async function drainRequestQueue(): Promise<void> {
+  if (queueRunning) return;
+  queueRunning = true;
+  try {
+    while (true) {
+      const next = dequeueNextTask();
+      if (!next) break;
+      const now = Date.now();
+      const spacingMs = computeAdaptiveSpacingMs(next.priority);
+      const spacingWaitMs = lastRequestStartedAt + spacingMs - now;
+      const rateLimitWaitMs =
+        EXPLICIT_SPACING_MS === null && globalRateLimitedUntil > now
+          ? Math.min(globalRateLimitedUntil - now, next.priority === 'low' ? 60_000 : MAX_RETRY_AFTER_MS)
+          : 0;
+      const waitMs = Math.max(spacingWaitMs, rateLimitWaitMs);
+      if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+      lastRequestStartedAt = Date.now();
+      try {
+        const value = await next.task();
+        next.resolve(value);
+      } catch (err) {
+        next.reject(err);
+      }
     }
-    lastRequestStartedAt = Date.now();
-    return task();
+  } finally {
+    queueRunning = false;
+    if (pendingQueues.high.length > 0 || pendingQueues.normal.length > 0 || pendingQueues.low.length > 0) {
+      void drainRequestQueue();
+    }
+  }
+}
+
+/**
+ * Runs `task` in a prioritized queue, waiting until at least the adaptive
+ * spacing interval elapsed since the previous request started.
+ */
+function enqueueRequest<T>(task: () => Promise<T>, priority: AniListRequestPriority = 'high'): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    pendingQueues[priority].push({ priority, task, resolve, reject });
+    void drainRequestQueue();
   });
-  queueTail = result.then(
-    () => undefined,
-    () => undefined
-  );
-  return result;
 }
 
 /**
@@ -452,13 +613,34 @@ async function performAniListRequest<T>(query: string, variables: Record<string,
     throw new Error(`AniList request failed: ${err?.message || err}`);
   }
 
+  const rawRem = res.headers?.get?.('x-ratelimit-remaining');
+  if (rawRem != null && rawRem !== '') {
+    const parsedRem = parseInt(rawRem, 10);
+    if (Number.isFinite(parsedRem) && parsedRem >= 0) {
+      observedRateLimitRemaining = parsedRem;
+      observedRateLimitAt = Date.now();
+    }
+  }
+  const rawReset = res.headers?.get?.('x-ratelimit-reset');
+  if (rawReset != null && rawReset !== '') {
+    const parsedReset = parseInt(rawReset, 10);
+    if (Number.isFinite(parsedReset) && parsedReset > 0) {
+      observedRateLimitResetAt = parsedReset > 1e12 ? parsedReset : parsedReset * 1000;
+    }
+  }
+
   if (res.status === 429) {
+    observedRateLimitRemaining = 0;
+    observedRateLimitAt = Date.now();
+    const retryAfter = res.headers?.get?.('Retry-After');
+    const parsed = parseInt(retryAfter || '', 10);
+    if (EXPLICIT_SPACING_MS === null && Number.isFinite(parsed) && parsed > 0) {
+      globalRateLimitedUntil = Math.max(globalRateLimitedUntil, Date.now() + Math.min(parsed * 1000, 60_000));
+    }
     if (!allowRetry) {
       throw new Error('AniList rate limited (429)');
     }
     // Honor Retry-After (capped) and retry once, mirroring kitsu.ts behavior.
-    const retryAfter = res.headers.get('Retry-After');
-    const parsed = parseInt(retryAfter || '', 10);
     const delayMs = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed * 1000, MAX_RETRY_AFTER_MS) : DEFAULT_RETRY_AFTER_MS;
     await new Promise((resolve) => setTimeout(resolve, delayMs));
     return performAniListRequest<T>(query, variables, false);
@@ -482,8 +664,13 @@ async function performAniListRequest<T>(query: string, variables: Record<string,
  * Runs an AniList GraphQL query and resolves with the `data` payload.
  * Requests are queued (min ~1100ms spacing) and 429s retried once.
  */
-export async function runAniListQuery<T = unknown>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  return enqueueRequest(() => performAniListRequest<T>(query, variables, true));
+export async function runAniListQuery<T = unknown>(
+  query: string,
+  variables: Record<string, unknown> = {},
+  options?: { priority?: AniListRequestPriority }
+): Promise<T> {
+  const priority = options?.priority ?? 'high';
+  return enqueueRequest(() => performAniListRequest<T>(query, variables, true), priority);
 }
 
 // --- Typed query helpers ----------------------------------------------------
@@ -788,10 +975,14 @@ export async function queryGenreCandidates(genres: { genre: string; page: number
     '$perPage: Int!',
   ];
   const query = `query (${variables.join(', ')}) { ${selections} } ${MEDIA_FIELDS_FRAGMENT}`;
-  const data = await runAniListQuery<Record<string, { media?: (AniListMedia | null)[] | null } | null>>(query, {
-    perPage: clampPerPage(perPage, 50),
-    ...Object.fromEntries(genres.flatMap((entry, index) => [[`page${index}`, entry.page], [`genre${index}`, entry.genre]])),
-  });
+  const data = await runAniListQuery<Record<string, { media?: (AniListMedia | null)[] | null } | null>>(
+    query,
+    {
+      perPage: clampPerPage(perPage, 50),
+      ...Object.fromEntries(genres.flatMap((entry, index) => [[`page${index}`, entry.page], [`genre${index}`, entry.genre]])),
+    },
+    { priority: 'normal' },
+  );
   return Object.fromEntries(genres.map((entry, index) => [
     entry.genre,
     (data[`genre${index}`]?.media ?? []).filter((media): media is AniListMedia => !!media),
@@ -828,11 +1019,15 @@ export async function queryPopularSeason(season: AniListSeason, seasonYear: numb
  * Fetches all-time popular anime (POPULARITY_DESC, no season filter).
  */
 export async function queryAllTimePopular(perPage = 24): Promise<AniListMedia[]> {
-  const data = await runAniListQuery<PageMediaResult>(ALL_TIME_POPULAR_QUERY, {
-    page: 1,
-    perPage: clampPerPage(perPage, 24),
-    countryOfOrigin: 'JP',
-  });
+  const data = await runAniListQuery<PageMediaResult>(
+    ALL_TIME_POPULAR_QUERY,
+    {
+      page: 1,
+      perPage: clampPerPage(perPage, 24),
+      countryOfOrigin: 'JP',
+    },
+    { priority: 'normal' },
+  );
   return (data.Page?.media ?? []).filter((m): m is AniListMedia => !!m);
 }
 
@@ -842,18 +1037,81 @@ export async function queryAllTimePopular(perPage = 24): Promise<AniListMedia[]>
  * full week of airings routinely exceeds a single page.
  */
 export async function queryAiringSchedule(fromUnix: number, toUnix: number, perPage = 50): Promise<AniListAiringScheduleEntry[]> {
+  type AiringSchedulePage = {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    airingSchedules?: (AniListAiringScheduleEntry | null)[] | null;
+  } | null;
   const pageSize = clampPerPage(perPage, 50);
   const all: AniListAiringScheduleEntry[] = [];
-  for (let page = 1; page <= MAX_AIRING_SCHEDULE_PAGES; page++) {
-    const data = await runAniListQuery<{ Page?: { airingSchedules?: (AniListAiringScheduleEntry | null)[] | null } | null }>(
-      AIRING_SCHEDULE_QUERY,
-      { airingAt_greater: Math.floor(fromUnix), airingAt_lesser: Math.ceil(toUnix), page, perPage: pageSize }
+  for (let basePage = 1; basePage <= MAX_AIRING_SCHEDULE_PAGES; basePage += 4) {
+    const data = await runAniListQuery<{
+      Page?: AiringSchedulePage;
+      p1?: AiringSchedulePage;
+      p2?: AiringSchedulePage;
+      p3?: AiringSchedulePage;
+    }>(
+      AIRING_SCHEDULE_BATCH_QUERY,
+      {
+        airingAt_greater: Math.floor(fromUnix),
+        airingAt_lesser: Math.ceil(toUnix),
+        page: basePage,
+        page1: basePage + 1,
+        page2: basePage + 2,
+        page3: basePage + 3,
+        perPage: pageSize,
+      },
+      { priority: 'normal' },
     );
-    const entries = data.Page?.airingSchedules ?? [];
-    for (const entry of entries) {
-      if (entry && entry.media) all.push(entry);
+    const pages = [data.Page, data.p1, data.p2, data.p3];
+    let done = false;
+    for (const p of pages) {
+      if (!p) {
+        done = true;
+        break;
+      }
+      const entries = p.airingSchedules ?? [];
+      for (const entry of entries) {
+        if (entry && entry.media) all.push(entry);
+      }
+      if (entries.length < pageSize || p.pageInfo?.hasNextPage === false) {
+        done = true;
+        break;
+      }
     }
-    if (entries.length < pageSize) break;
+    if (done) break;
+  }
+  return all;
+}
+
+/**
+ * Fetches recently completed anime (status: FINISHED) sorted newest-finished first
+ * across 3 aliased pages (up to 150 entries in one HTTP request).
+ */
+export async function queryRecentlyFinished(
+  endDateLesser: number,
+  perPage = 50,
+): Promise<AniListMedia[]> {
+  type FinishedPage = {
+    media?: (AniListMedia | null)[] | null;
+  } | null;
+  const pageSize = clampPerPage(perPage, 50);
+  const data = await runAniListQuery<{
+    Page?: FinishedPage;
+    p1?: FinishedPage;
+    p2?: FinishedPage;
+  }>(
+    RECENTLY_FINISHED_BATCH_QUERY,
+    {
+      endDateLesser: Math.floor(endDateLesser),
+      perPage: pageSize,
+    },
+    { priority: 'normal' },
+  );
+  const all: AniListMedia[] = [];
+  for (const p of [data.Page, data.p1, data.p2]) {
+    for (const media of p?.media ?? []) {
+      if (media) all.push(media);
+    }
   }
   return all;
 }
@@ -871,11 +1129,15 @@ export async function queryRecommendations(seedAnilistIds: number[]): Promise<An
     const chunk = ids.slice(offset, offset + MAX_PER_PAGE);
     const data = await runAniListQuery<{
       Page?: { media?: { recommendations?: { nodes?: (AniListRecommendation | null)[] | null } | null }[] | null } | null;
-    }>(RECOMMENDATIONS_QUERY, {
-      ids: chunk,
-      page: 1,
-      perPage: clampPerPage(chunk.length, 24),
-    });
+    }>(
+      RECOMMENDATIONS_QUERY,
+      {
+        ids: chunk,
+        page: 1,
+        perPage: clampPerPage(chunk.length, 24),
+      },
+      { priority: 'low' },
+    );
     const media = data.Page?.media ?? [];
     for (const m of media) {
       const nodes = m?.recommendations?.nodes ?? [];
@@ -905,14 +1167,36 @@ export async function querySearch(search: string, perPage = 24): Promise<AniList
 /**
  * Fetches a single anime's full details by AniList ID (null if not found).
  */
-export async function queryDetails(id: number): Promise<AniListMedia | null> {
-  const data = await runAniListQuery<{ Media?: AniListMedia | null } | null>(DETAILS_QUERY, { id });
+export async function queryDetails(
+  id: number,
+  options?: { priority?: AniListRequestPriority },
+): Promise<AniListMedia | null> {
+  const data = await runAniListQuery<{ Media?: AniListMedia | null } | null>(
+    DETAILS_QUERY,
+    { id },
+    { priority: options?.priority ?? 'high' },
+  );
   return data?.Media ?? null;
 }
 
+const franchiseNodeInFlight = new Map<number, Promise<AniListFranchiseNode | null>>();
+
 export async function queryFranchise(id: number): Promise<AniListFranchiseNode | null> {
-  const data = await runAniListQuery<{ Media?: AniListFranchiseNode | null } | null>(FRANCHISE_GRAPH_QUERY, { id });
-  return data?.Media ?? null;
+  const existing = franchiseNodeInFlight.get(id);
+  if (existing) return existing;
+  const task = runAniListQuery<{ Media?: AniListFranchiseNode | null } | null>(
+    FRANCHISE_GRAPH_QUERY,
+    { id },
+    { priority: 'normal' },
+  )
+    .then((data) => data?.Media ?? null)
+    .finally(() => {
+      if (franchiseNodeInFlight.get(id) === task) {
+        franchiseNodeInFlight.delete(id);
+      }
+    });
+  franchiseNodeInFlight.set(id, task);
+  return task;
 }
 
 export async function queryFranchiseGraphBatch(ids: number[], depth: 1 | 2 = 1): Promise<AniListFranchiseNode[]> {
@@ -922,10 +1206,14 @@ export async function queryFranchiseGraphBatch(ids: number[], depth: 1 | 2 = 1):
   const results: AniListFranchiseNode[] = [];
   for (let offset = 0; offset < unique.length; offset += MAX_PER_PAGE) {
     const chunk = unique.slice(offset, offset + MAX_PER_PAGE);
-    const data = await runAniListQuery<{ Page?: { media?: (AniListFranchiseNode | null)[] | null } | null }>(query, {
-      ids: chunk,
-      perPage: chunk.length,
-    });
+    const data = await runAniListQuery<{ Page?: { media?: (AniListFranchiseNode | null)[] | null } | null }>(
+      query,
+      {
+        ids: chunk,
+        perPage: chunk.length,
+      },
+      { priority: 'normal' },
+    );
     for (const item of data.Page?.media ?? []) {
       if (item) results.push(item);
     }
@@ -939,10 +1227,14 @@ export async function queryFranchiseMedia(ids: number[]): Promise<AniListMedia[]
   const results: AniListMedia[] = [];
   for (let offset = 0; offset < unique.length; offset += MAX_PER_PAGE) {
     const chunk = unique.slice(offset, offset + MAX_PER_PAGE);
-    const data = await runAniListQuery<{ Page?: { media?: (AniListMedia | null)[] | null } | null }>(FRANCHISE_MEDIA_QUERY, {
-      ids: chunk,
-      perPage: chunk.length,
-    });
+    const data = await runAniListQuery<{ Page?: { media?: (AniListMedia | null)[] | null } | null }>(
+      FRANCHISE_MEDIA_QUERY,
+      {
+        ids: chunk,
+        perPage: chunk.length,
+      },
+      { priority: 'normal' },
+    );
     for (const item of data.Page?.media ?? []) {
       if (item) results.push(item);
     }
@@ -1027,7 +1319,7 @@ export async function queryAnimeCharacters(
           edges?: RawCharacterEdge[];
         };
       } | null;
-    }>(CHARACTERS_QUERY, variables);
+    }>(CHARACTERS_QUERY, variables, { priority: 'low' });
 
     const media = data?.Media;
     if (!media || !media.id) return null;

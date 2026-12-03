@@ -665,15 +665,17 @@ const NavbarImpl: React.FC<NavbarProps> = ({
           className={`relative flex h-8 shrink-0 items-center space-x-1.5 xl:space-x-2 whitespace-nowrap px-2.5 xl:px-3 2xl:px-4 py-1.5 rounded-md text-xs xl:text-[13px] 2xl:text-sm font-medium transition-all ${
             currentTab === 'downloads'
               ? 'bg-[linear-gradient(135deg,#FF1E6D_0%,#A31246_100%)] text-white shadow-[0_0_22px_rgba(255,30,109,0.38)]'
-              : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100'
-          } ${downloadsActive ? 'shadow-[0_0_18px_rgba(255,30,109,0.4)]' : ''}`}
+              : downloadsActive
+                ? 'bg-rose-500/[0.06] text-zinc-200 shadow-[0_0_10px_rgba(255,30,109,0.12)] hover:bg-white/5 hover:text-zinc-100'
+                : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100'
+          }`}
         >
           {downloadsActive && (
             <span aria-hidden className="download-beam-mask">
-              <span className="download-beam-arc" />
+              <span className={`download-beam-arc ${currentTab === 'downloads' ? 'download-beam-arc--active' : ''}`} />
             </span>
           )}
-          <HardDrive className="w-4 h-4 shrink-0" />
+          <HardDrive className={`w-4 h-4 shrink-0 ${downloadsActive && currentTab !== 'downloads' ? 'text-rose-300/85' : ''}`} />
           <span>Downloads</span>
         </button>
 

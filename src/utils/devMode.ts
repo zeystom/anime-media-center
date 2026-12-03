@@ -13,6 +13,7 @@ export interface DevOverrides {
   simulateEmptyHome: boolean;
   showPerfOverlay: boolean;
   fastHeroIdle: boolean;
+  previewDownloadAnimation: boolean;
 }
 
 const DEFAULT_OVERRIDES: DevOverrides = Object.freeze({
@@ -20,6 +21,7 @@ const DEFAULT_OVERRIDES: DevOverrides = Object.freeze({
   simulateEmptyHome: false,
   showPerfOverlay: false,
   fastHeroIdle: false,
+  previewDownloadAnimation: false,
 });
 
 let developerMode = false;

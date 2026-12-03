@@ -1,7 +1,7 @@
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
-import { checkEpisodeDownloading, isFolderDownloading } from '../electron/torrents.ts';
+import { checkEpisodeDownloading, isFolderDownloading, markFileDownloadCompleted } from '../electron/torrents.ts';
 
 console.log('Testing torrent incomplete file detection...');
 
@@ -58,5 +58,15 @@ const sparseRes = checkEpisodeDownloading('C:/dummy/episode3.mkv', new Set(['epi
 assert.strictEqual(sparseRes.isDownloading, true, 'Sparse file with missing clusters must flag as downloading');
 assert.strictEqual(sparseRes.downloadProgress, 26, 'Should report ~26% progress');
 console.log('✓ Passed sparse file cluster allocation test');
+
+// D. Newly exposed torrent file (NTFS delayed blocks metadata) must clear immediately once markFileDownloadCompleted is called
+const delayedNtfsPath = 'C:/dummy/episode4_newly_exposed.mkv';
+const delayedStat = { size: 400_000_000, blocks: 10_000, mtimeMs: Date.now() };
+const beforeMark = checkEpisodeDownloading(delayedNtfsPath, new Set(['episode4_newly_exposed.mkv']), delayedStat);
+assert.strictEqual(beforeMark.isDownloading, true, 'Unmarked sparse file should initially appear downloading');
+markFileDownloadCompleted(delayedNtfsPath);
+const afterMark = checkEpisodeDownloading(delayedNtfsPath, new Set(['episode4_newly_exposed.mkv']), delayedStat);
+assert.strictEqual(afterMark.isDownloading, false, 'markFileDownloadCompleted must clear false downloading flag immediately');
+console.log('✓ Passed newly-exposed completed torrent file grace check');
 
 console.log('All torrent detection tests passed!');

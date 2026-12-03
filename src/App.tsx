@@ -214,6 +214,7 @@ export const App: React.FC = () => {
   const devSimulateEmptyHome = developerMode && devOverrides.simulateEmptyHome;
   const devShowPerfOverlay = developerMode && devOverrides.showPerfOverlay;
   const devFastHeroIdle = developerMode && devOverrides.fastHeroIdle;
+  const devPreviewDownloadAnimation = developerMode && devOverrides.previewDownloadAnimation;
   const [homeTrendingHeroSlide, setHomeTrendingHeroSlide] = useState<{
     anilistId: number | null;
     fallbackImage: string | null;
@@ -587,7 +588,8 @@ export const App: React.FC = () => {
   const completedNotifiedHashesRef = useRef<Set<string>>(new Set());
   const visibleFoldersActionRef = useRef<AnimeFolder[]>([]);
   visibleFoldersActionRef.current = visibleFolders;
-  const handleRefreshLibraryRef = useRef<() => Promise<void>>(async () => {});
+  const activeScanPromiseRef = useRef<Promise<AnimeFolder[]> | null>(null);
+  const handleRefreshLibraryRef = useRef<() => Promise<AnimeFolder[]>>(async () => []);
 
   const resolveRestoredDetailSource = useCallback((source: DetailSource): DetailSource | null => {
     if (source.kind === 'catalog') return source;
@@ -660,25 +662,24 @@ export const App: React.FC = () => {
     navigateToTabPreservingHistory('library');
   }, [exitPlayerIfOpen, navigateToTabPreservingHistory]);
 
-  const handleNotificationAction = useCallback((item: AppNotification) => {
+  const handleNotificationAction = useCallback(async (item: AppNotification) => {
     const { actionType } = resolveNotificationActionMeta(item);
-    const currentFolders = visibleFoldersActionRef.current;
 
-    const findMatchingFolder = (): AnimeFolder | null => {
+    const findMatchingFolder = (sourceFolders: AnimeFolder[] = visibleFoldersActionRef.current): AnimeFolder | null => {
       if (item.folderPath) {
         const cleanTarget = item.folderPath.replace(/[/\\]+$/, '').toLowerCase();
-        const byPath = currentFolders.find(
+        const byPath = sourceFolders.find(
           (f) => f.folderPath.replace(/[/\\]+$/, '').toLowerCase() === cleanTarget
         );
         if (byPath) return byPath;
       }
       if (item.anilistId != null) {
-        const byId = currentFolders.find((f) => f.anilistId === item.anilistId);
+        const byId = sourceFolders.find((f) => f.anilistId === item.anilistId);
         if (byId) return byId;
       }
       const normTitle = normalizeAnimeTitle(item.animeTitle);
       if (normTitle.length >= 4) {
-        const byTitle = currentFolders.find((f) => {
+        const byTitle = sourceFolders.find((f) => {
           const cf = normalizeAnimeTitle(f.canonicalTitle);
           const ff = normalizeAnimeTitle(f.folderName);
           return cf === normTitle || ff === normTitle;
@@ -723,7 +724,7 @@ export const App: React.FC = () => {
     if (actionType === 'play-episode') {
       if (item.filePath) {
         const targetLower = item.filePath.toLowerCase();
-        for (const folder of currentFolders) {
+        for (const folder of visibleFoldersActionRef.current) {
           const ep = folder.episodes.find((entry) => entry.filePath.toLowerCase() === targetLower);
           if (ep && !ep.isDownloading) {
             setInitialDownloadEpisode(null);
@@ -797,7 +798,11 @@ export const App: React.FC = () => {
 
     if (actionType === 'open-anime') {
       exitPlayerIfOpen();
-      const localFolder = findMatchingFolder();
+      let localFolder = findMatchingFolder();
+      if (activeScanPromiseRef.current || (item.kind === 'download' && !localFolder)) {
+        await handleRefreshLibraryRef.current().catch(() => []);
+        localFolder = findMatchingFolder();
+      }
       if (localFolder) {
         const nextSource: DetailSource = { kind: 'local', folder: localFolder };
         const current = detailSourceRef.current;
@@ -1683,56 +1688,74 @@ export const App: React.FC = () => {
     };
   }, [loadInitialData, addNotification]);
 
-  // Refresh Library with concurrent scan protection
-  const handleRefreshLibrary = useCallback(async () => {
-    if (!window.electronAPI) return;
-    if (isScanningRef.current) {
+  // Refresh Library with concurrent scan protection & awaited latest-pass return
+  const handleRefreshLibrary = useCallback(async (): Promise<AnimeFolder[]> => {
+    if (!window.electronAPI) return [];
+    if (isScanningRef.current && activeScanPromiseRef.current) {
       scanPendingRef.current = true;
-      return;
+      return activeScanPromiseRef.current;
     }
     isScanningRef.current = true;
     setLoading(true);
-    try {
-      do {
-        scanPendingRef.current = false;
-        const watchHistory = await window.electronAPI.getAllPlaybackProgress();
-        setHistory(watchHistory);
+    const run = (async (): Promise<AnimeFolder[]> => {
+      let latestScanned: AnimeFolder[] = [];
+      try {
+        do {
+          scanPendingRef.current = false;
+          const watchHistory = await window.electronAPI.getAllPlaybackProgress();
+          setHistory(watchHistory);
 
-        const scanned = await window.electronAPI.scanLibrary();
-        setFolders(scanned);
+          const scanned = await window.electronAPI.scanLibrary();
+          latestScanned = scanned;
+          const nextVisible = scanned.filter((folder) => !folder.isDownloading);
+          visibleFoldersActionRef.current = nextVisible;
+          visibleFoldersRef.current = nextVisible;
+          setFolders(scanned);
 
-        const userLib = await window.electronAPI.getUserLibrary();
-        if (userLib) setUserEntries(userLib);
+          const userLib = await window.electronAPI.getUserLibrary();
+          if (userLib) setUserEntries(userLib);
 
-        if (scanned.length > 0) {
-          setSelectedFolder((prev) => {
-            const exists = scanned.find(
-              (f) => f.folderPath.replace(/[/\\]+$/, '').toLowerCase() === prev?.folderPath?.replace(/[/\\]+$/, '').toLowerCase()
+          if (scanned.length > 0) {
+            setSelectedFolder((prev) => {
+              const exists = scanned.find(
+                (f) => f.folderPath.replace(/[/\\]+$/, '').toLowerCase() === prev?.folderPath?.replace(/[/\\]+$/, '').toLowerCase()
+              );
+              return exists || findLastWatchedFolder(scanned, watchHistory) || scanned[0];
+            });
+          } else {
+            setSelectedFolder(null);
+          }
+
+          // Live update active anime detail view if currently open
+          setDetailSource((prev) => {
+            if (!prev || prev.kind !== 'local') return prev;
+            const updated = scanned.find(
+              (f) => f.folderPath.replace(/[/\\]+$/, '').toLowerCase() === prev.folder.folderPath.replace(/[/\\]+$/, '').toLowerCase()
             );
-            return exists || findLastWatchedFolder(scanned, watchHistory) || scanned[0];
+            return updated ? { kind: 'local', folder: updated } : prev;
           });
-        } else {
-          setSelectedFolder(null);
-        }
-
-        // Live update active anime detail view if currently open
-        setDetailSource((prev) => {
-          if (!prev || prev.kind !== 'local') return prev;
-          const updated = scanned.find(
-            (f) => f.folderPath.replace(/[/\\]+$/, '').toLowerCase() === prev.folder.folderPath.replace(/[/\\]+$/, '').toLowerCase()
-          );
-          return updated ? { kind: 'local', folder: updated } : prev;
-        });
-      } while (scanPendingRef.current);
-    } catch (err) {
-      console.error('Error refreshing library:', err);
-    } finally {
-      isScanningRef.current = false;
-      setLoading(false);
-    }
+        } while (scanPendingRef.current);
+      } catch (err) {
+        console.error('Error refreshing library:', err);
+      } finally {
+        isScanningRef.current = false;
+        activeScanPromiseRef.current = null;
+        setLoading(false);
+      }
+      return latestScanned;
+    })();
+    activeScanPromiseRef.current = run;
+    return run;
   }, []);
 
   handleRefreshLibraryRef.current = handleRefreshLibrary;
+
+  useEffect(() => {
+    const unsub = window.electronAPI?.onLibraryUpdated?.(() => {
+      void handleRefreshLibraryRef.current();
+    });
+    return () => unsub?.();
+  }, []);
 
   // Once the torrent engine exposes a finished episode (either mid-batch or on
   // full completion), refresh the library automatically so newly playable
@@ -2997,7 +3020,7 @@ export const App: React.FC = () => {
             onClearNotifications={clearNotifications}
             onNotificationAction={handleNotificationAction}
             isWhisperActive={isWhisperActive}
-            downloadsActive={!!p2pState?.enabled && p2pState.jobs.some((j) => j.status === 'downloading' || j.status === 'connecting' || j.status === 'queued')}
+            downloadsActive={devPreviewDownloadAnimation || (!!p2pState?.enabled && p2pState.jobs.some((j) => j.status === 'downloading' || j.status === 'connecting' || j.status === 'queued'))}
             p2pIndicator={p2pIndicator}
             dismissRef={navbarDismissRef}
           />

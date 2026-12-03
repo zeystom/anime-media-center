@@ -19,6 +19,7 @@ import {
   queryPopularSeason,
   queryAllTimePopular,
   queryAiringSchedule,
+  queryRecentlyFinished,
   queryRecommendations,
   querySearch,
   queryDetails,
@@ -29,6 +30,7 @@ import {
   queryGenreCandidates,
   queryStudioMedia,
   queryStudiosSearch,
+  type AniListAiringScheduleEntry,
   type AniListFranchiseNode,
   type AniListMedia,
   type AniListSeason,
@@ -64,6 +66,7 @@ export interface CatalogItem {
   title: { romaji: string | null; english: string | null; native: string | null };
   synonyms: string[];
   posterUrl: string | null;
+  coverColor?: string | null;
   bannerUrl: string | null;
   trailer: CatalogTrailer | null;
   description: string | null;
@@ -98,6 +101,8 @@ export interface AiringEntry {
   /** English title, falling back to romaji. */
   title: string;
   posterUrl: string | null;
+  coverColor?: string | null;
+  bannerUrl?: string | null;
   episode: number | null;
   airingAt: number;
 }
@@ -124,7 +129,7 @@ const memoryCache = new Map<string, CacheEntry<unknown>>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
 const staleRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-export type CatalogUpdateSection = 'trending' | 'season' | 'allTime' | 'genrePicks' | 'schedule';
+export type CatalogUpdateSection = 'trending' | 'season' | 'justAired' | 'allTime' | 'genrePicks' | 'schedule';
 
 export interface CatalogUpdateEvent {
   section: CatalogUpdateSection;
@@ -163,7 +168,7 @@ export function clearCatalogCache(): { clearedFiles: number } {
     }
   } catch {}
 
-  const sections: CatalogUpdateSection[] = ['trending', 'season', 'allTime', 'genrePicks', 'schedule'];
+  const sections: CatalogUpdateSection[] = ['trending', 'season', 'justAired', 'allTime', 'genrePicks', 'schedule'];
   for (const section of sections) {
     try {
       catalogUpdatedListener?.({ section });
@@ -173,6 +178,7 @@ export function clearCatalogCache(): { clearedFiles: number } {
 }
 
 const TTL_TRENDING_MS = 30 * 60 * 1000; // 30 minutes
+const TTL_JUST_AIRED_MS = 30 * 60 * 1000; // 30 minutes
 const TTL_POPULAR_SEASON_MS = 6 * 60 * 60 * 1000; // 6 hours
 const TTL_ALL_TIME_POPULAR_MS = 24 * 60 * 60 * 1000; // 24 hours
 const TTL_AIRING_SCHEDULE_MS = 10 * 60 * 1000; // 10 minutes — also used by the ongoing-episode watcher
@@ -423,6 +429,12 @@ function extractDubLanguages(raw: AniListMedia): string[] | null {
   return Array.from(langs);
 }
 
+export function normalizeCoverColor(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(trimmed) ? trimmed : null;
+}
+
 /**
  * Converts a raw AniList media object into the normalized CatalogItem shape.
  * HTML tags are stripped from the description (same approach as kitsu.ts).
@@ -467,6 +479,7 @@ export function normalizeMedia(raw: AniListMedia): CatalogItem {
     },
     synonyms: Array.isArray(raw?.synonyms) ? raw.synonyms.filter((s) => typeof s === 'string' && s.length > 0) : [],
     posterUrl: raw?.coverImage?.extraLarge || raw?.coverImage?.large || null,
+    coverColor: normalizeCoverColor(raw?.coverImage?.color),
     bannerUrl: raw?.bannerImage || null,
     trailer: normalizeTrailer(raw?.trailer),
     description: cleanedDescription ? cleanedDescription : null,
@@ -519,23 +532,23 @@ export function normalizeMedia(raw: AniListMedia): CatalogItem {
 // --- Season & week helpers --------------------------------------------------
 
 /**
- * Derives the currently airing AniList season from a date, following AniList
- * conventions: Winter = Jan-Mar with December counting toward Winter of the
- * following year, Spring = Apr-Jun, Summer = Jul-Sep, Fall = Oct-Nov.
+ * Earliest premieres of a new anime season in Japan typically begin airing
+ * around the 5th of Jan/Apr/Jul/Oct, so Home and Discover stay on the active
+ * previous season until then (aligned with DiscoverView's 4-day delay).
  */
+const SEASON_ROLLOVER_DELAY_DAYS = 4;
+
 export function getCurrentAniListSeason(date: Date = new Date()): { season: AniListSeason; year: number } {
-  const month = date.getMonth();
-  const year = date.getFullYear();
-  if (month === 11) {
-    return { season: 'WINTER', year: year + 1 };
-  }
-  if (month <= 2) {
+  const shifted = new Date(date.getFullYear(), date.getMonth(), date.getDate() - SEASON_ROLLOVER_DELAY_DAYS);
+  const month = shifted.getMonth();
+  const year = shifted.getFullYear();
+  if (month < 3) {
     return { season: 'WINTER', year };
   }
-  if (month <= 5) {
+  if (month < 6) {
     return { season: 'SPRING', year };
   }
-  if (month <= 8) {
+  if (month < 9) {
     return { season: 'SUMMER', year };
   }
   return { season: 'FALL', year };
@@ -579,6 +592,144 @@ export async function getPopularSeason(perPage = DEFAULT_LIST_PER_PAGE): Promise
   }, { emptyValue: [], staleWhileRevalidate: true, notifyUpdate: { section: 'season' } });
 }
 
+/**
+ * Deduplicates, filters out music videos/shorts/chibi/unrated/obscure filler,
+ * and ranks recently completed (`status: FINISHED`) anime by balancing finish
+ * week recency with popularity, trending, rating quality, and format.
+ */
+export function rankRecentlyFinishedMedia(
+  mediaList: AniListMedia[],
+  nowMs = Date.now(),
+): CatalogItem[] {
+  const uniqueById = new Map<number, AniListMedia>();
+  for (const media of mediaList) {
+    if (!media || typeof media.id !== 'number' || media.id <= 0) continue;
+    if (!uniqueById.has(media.id)) {
+      uniqueById.set(media.id, media);
+    }
+  }
+
+  const scored: Array<{
+    item: CatalogItem;
+    isLowPriority: boolean;
+    weekBucket: number;
+    priorityScore: number;
+    endMs: number;
+    popularity: number;
+  }> = [];
+
+  for (const media of uniqueById.values()) {
+    if (String(media.status || '').toUpperCase() !== 'FINISHED') continue;
+    if (media.countryOfOrigin !== 'JP') continue;
+    const format = String(media.format || '').toUpperCase();
+    if (format === 'MUSIC') continue;
+    if (media.isAdult === true) continue;
+    const hasHentaiGenre = Array.isArray(media.genres) && media.genres.some((g) => g?.toLowerCase() === 'hentai');
+    const hasHentaiTag = Array.isArray(media.tags) && media.tags.some((t) => t?.name?.toLowerCase().includes('hentai'));
+    if (hasHentaiGenre || hasHentaiTag) continue;
+
+    const endYear = media.endDate?.year;
+    const endMonth = media.endDate?.month;
+    if (typeof endYear !== 'number' || typeof endMonth !== 'number' || endYear <= 0 || endMonth < 1 || endMonth > 12) {
+      continue;
+    }
+    const endDay = typeof media.endDate?.day === 'number' && media.endDate.day >= 1 && media.endDate.day <= 31
+      ? media.endDate.day
+      : 1;
+    const endMs = Date.UTC(endYear, endMonth - 1, endDay);
+    if (endMs > nowMs + 86_400_000) continue;
+
+    const popularity = typeof media.popularity === 'number' ? media.popularity : 0;
+    const trending = typeof media.trending === 'number' ? media.trending : 0;
+    const avgScore = typeof media.averageScore === 'number' ? media.averageScore : null;
+    const duration = typeof media.duration === 'number' ? media.duration : null;
+    const isShortFormat = format === 'TV_SHORT' || format === 'OVA' || format === 'SPECIAL';
+
+    if ((avgScore == null || avgScore <= 0) && popularity < 20_000) {
+      continue;
+    }
+    if (duration != null && duration > 0 && duration <= 10 && !(popularity >= 25_000 && (avgScore ?? 0) >= 72)) {
+      continue;
+    }
+    if (isShortFormat && (popularity < 10_000 || (avgScore ?? 0) < 65)) {
+      continue;
+    }
+    if (format === 'MOVIE' && (popularity < 10_000 || (avgScore ?? 0) < 65)) {
+      continue;
+    }
+    const hasChibiTag = Array.isArray(media.tags) && media.tags.some((t) => t?.name?.toLowerCase() === 'chibi');
+    const hasKidsGenre = Array.isArray(media.genres) && media.genres.some((g) => g?.toLowerCase() === 'kids');
+    if (hasChibiTag && (isShortFormat || (duration != null && duration <= 12)) && popularity < 20_000) {
+      continue;
+    }
+    if (hasKidsGenre && popularity < 20_000) {
+      continue;
+    }
+
+    const isLowPriority =
+      (popularity < 5_000 && (avgScore ?? 0) < 72) ||
+      ((avgScore ?? 0) < 58 && popularity < 15_000);
+
+    const daysAgo = Math.max(0, Math.floor((nowMs - endMs) / 86_400_000));
+    const weekBucket = Math.floor(daysAgo / 7);
+    const withinWeekRecency = Math.max(0, 4 - (daysAgo % 7) * 0.6);
+    const popScore = Math.min(45, Math.log10(Math.max(10, popularity)) * 10 - 15);
+    const trendBoost = Math.min(15, Math.log10(Math.max(1, trending + 1)) * 7.5);
+    const qualityAdj =
+      avgScore != null && avgScore > 0
+        ? avgScore >= 70
+          ? (avgScore - 65) * 0.6
+          : avgScore < 60
+            ? -(60 - avgScore) * 1.1
+            : (avgScore - 65) * 0.4
+        : -6;
+    const formatAdj =
+      format === 'TV' || (format === 'ONA' && (duration == null || duration >= 15))
+        ? 8
+        : format === 'MOVIE'
+          ? 2
+          : isShortFormat
+            ? -10
+            : 0;
+
+    scored.push({
+      item: normalizeMedia(media),
+      isLowPriority,
+      weekBucket,
+      priorityScore: popScore + trendBoost + qualityAdj + formatAdj + withinWeekRecency,
+      endMs,
+      popularity,
+    });
+  }
+
+  scored.sort(
+    (a, b) =>
+      Number(a.isLowPriority) - Number(b.isLowPriority) ||
+      a.weekBucket - b.weekBucket ||
+      b.priorityScore - a.priorityScore ||
+      b.endMs - a.endMs ||
+      b.popularity - a.popularity,
+  );
+  return scored.map((entry) => entry.item);
+}
+
+/**
+ * Recently finished anime whose full run has completed (status: FINISHED),
+ * prioritized by completion week recency + popularity + score. TTL 30 min.
+ */
+export async function getJustAired(perPage = DEFAULT_LIST_PER_PAGE): Promise<CatalogItem[]> {
+  const cap = Math.max(1, Math.min(100, Math.floor(perPage)));
+  const all = await cachedServiceCall('recently_finished_jp_v1', TTL_JUST_AIRED_MS, async () => {
+    const now = new Date();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const endDateLesser =
+      tomorrow.getFullYear() * 10000 + (tomorrow.getMonth() + 1) * 100 + tomorrow.getDate();
+    const media = await queryRecentlyFinished(endDateLesser, 50);
+    return rankRecentlyFinishedMedia(media, now.getTime()).slice(0, 100);
+  }, { emptyValue: [], staleWhileRevalidate: true, notifyUpdate: { section: 'justAired' } });
+  return all.slice(0, cap);
+}
+
 const DISCOVER_PAGE_SIZE = 30;
 const DISCOVER_FILTERED_PAGE_SIZE = 50;
 const DISCOVER_FILTERED_PAGE_COUNT = 5;
@@ -614,7 +765,7 @@ export async function getDiscoverCatalog(
   const studioName = typeof params.studioName === 'string' ? params.studioName.trim().slice(0, 100) : '';
   const useSelectedSeason =
     (mode === 'season' && params.seasonFilterEnabled !== false) ||
-    (mode === 'recommended' && params.seasonFilterEnabled === true) ||
+    ((mode === 'recommended' || mode === 'justAired') && params.seasonFilterEnabled === true) ||
     (mode === 'search' && params.searchScope === 'season');
   const { season: currentSeason, year: currentYear } = getCurrentAniListSeason();
   const season = useSelectedSeason ? (params.season || currentSeason) : undefined;
@@ -622,7 +773,7 @@ export async function getDiscoverCatalog(
     ? Math.max(1970, Math.min(currentYear + 1, Math.floor(Number(params.year) || currentYear)))
     : undefined;
   const countryOfOrigin = mode === 'search' && search && params.searchScope === 'all' ? undefined : 'JP';
-  const sort = params.sort || (mode === 'trending' ? 'TRENDING_DESC' : mode === 'recommended' ? 'RECOMMENDATION' : 'POPULARITY_DESC');
+  const sort = params.sort || (mode === 'trending' ? 'TRENDING_DESC' : mode === 'recommended' ? 'RECOMMENDATION' : mode === 'justAired' ? 'RECENTLY_AIRED' : 'POPULARITY_DESC');
   const inputGenres = Array.isArray(params.genres) && params.genres.length > 0
     ? params.genres
     : (params.genre ? [params.genre] : []);
@@ -634,9 +785,11 @@ export async function getDiscoverCatalog(
     minScore: params.minScore && params.minScore > 0 ? Math.max(0, Math.min(100, Math.floor(params.minScore))) : undefined,
   };
 
-  if (mode === 'recommended') {
-    const recommendations = recommendationSeeds.length > 0 ? await getRecommendations(recommendationSeeds, 100) : [];
-    const filtered = recommendations.filter((item) => {
+  if (mode === 'recommended' || mode === 'justAired') {
+    const sourceItems = mode === 'recommended'
+      ? (recommendationSeeds.length > 0 ? await getRecommendations(recommendationSeeds, 100) : [])
+      : await getJustAired(100);
+    const filtered = sourceItems.filter((item) => {
       if (item.isAdult || item.genres.some((g) => g.toLowerCase() === 'hentai')) return false;
       if ((studioId || studioName) && !matchesStudio(item, studioId, studioName)) return false;
       if (season && item.season !== season) return false;
@@ -659,7 +812,7 @@ export async function getDiscoverCatalog(
       if (sort === 'SCORE_DESC') return (b.averageScore || 0) - (a.averageScore || 0);
       if (sort === 'POPULARITY_DESC') return (b.popularity || 0) - (a.popularity || 0);
       if (sort === 'TRENDING_DESC') return (b.trending || 0) - (a.trending || 0);
-      return 0; // preserve personalized recommendation ranking
+      return 0; // preserve personalized recommendation or recent-aired priority ranking
     });
     const start = (page - 1) * DISCOVER_PAGE_SIZE;
     return { items: filtered.slice(start, start + DISCOVER_PAGE_SIZE), page, hasNextPage: filtered.length > start + DISCOVER_PAGE_SIZE };
@@ -835,6 +988,8 @@ export async function getAiringSchedule(weekOffset = 0): Promise<AiringEntry[]> 
         idMal: typeof media.idMal === 'number' ? media.idMal : null,
         title: media.title?.english || media.title?.romaji || `Anime #${media.id}`,
         posterUrl: media.coverImage?.extraLarge || media.coverImage?.large || null,
+        coverColor: normalizeCoverColor(media.coverImage?.color),
+        bannerUrl: media.bannerImage || null,
         episode:
           typeof entry.episode === 'number'
             ? entry.episode
@@ -937,30 +1092,59 @@ export async function searchStudios(query: string): Promise<CatalogStudio[]> {
   }, { emptyValue: [] });
 }
 
+function isCatalogDetailsEntryFresh(entry: CacheEntry<CatalogItem | null>): boolean {
+  if (entry.data && (!('trailer' in entry.data) || !('dubLanguages' in entry.data) || !('tagDetails' in entry.data) || !('studioDetails' in entry.data))) {
+    return false;
+  }
+  if (entry.data?.status === 'FINISHED') return true;
+  const nextAt = entry.data?.nextAiringEpisode?.airingAt;
+  if (typeof nextAt === 'number' && Number.isFinite(nextAt) && nextAt > 0) {
+    return Date.now() < nextAt * 1000 + 60_000;
+  }
+  return true;
+}
+
+/**
+ * Returns true if catalog details for `anilistId` are already fresh in memory
+ * or on disk so speculative hover warming can exit with zero work.
+ */
+export function isCatalogDetailsCached(anilistId: number): boolean {
+  const id = Math.trunc(Number(anilistId));
+  if (!Number.isFinite(id) || id <= 0) return false;
+  const cacheName = `details_${id}`;
+  const isFresh = (entry: CacheEntry<unknown> | null): boolean =>
+    Boolean(
+      entry &&
+      Date.now() - entry.fetchedAt < TTL_DETAILS_MS &&
+      isCatalogDetailsEntryFresh(entry as CacheEntry<CatalogItem | null>),
+    );
+  const mem = memoryCache.get(cacheName);
+  if (isFresh(mem ?? null)) return true;
+  const disk = readDiskCache(cacheName);
+  if (disk && isFresh(disk)) {
+    memoryCache.set(cacheName, disk);
+    return true;
+  }
+  return false;
+}
+
 /**
  * Full catalog details for a single AniList ID (null if the title does not
  * exist — successful misses are negatively cached for the TTL window).
  * TTL 24 h.
  */
-export async function getCatalogDetails(anilistId: number): Promise<CatalogItem | null> {
+export async function getCatalogDetails(
+  anilistId: number,
+  options?: { priority?: 'high' | 'normal' | 'low' },
+): Promise<CatalogItem | null> {
   const id = Math.trunc(Number(anilistId));
   if (!Number.isFinite(id) || id <= 0) return null;
   return cachedServiceCall(`details_${id}`, TTL_DETAILS_MS, async () => {
-    const media = await queryDetails(id);
+    const media = await queryDetails(id, options);
     return media ? normalizeMedia(media) : null;
   }, {
     emptyValue: null,
-    isFresh: (entry) => {
-      if (entry.data && (!('trailer' in entry.data) || !('dubLanguages' in entry.data) || !('tagDetails' in entry.data) || !('studioDetails' in entry.data))) {
-        return false;
-      }
-      if (entry.data?.status === 'FINISHED') return true;
-      const nextAt = entry.data?.nextAiringEpisode?.airingAt;
-      if (typeof nextAt === 'number' && Number.isFinite(nextAt) && nextAt > 0) {
-        return Date.now() < nextAt * 1000 + 60_000;
-      }
-      return true;
-    },
+    isFresh: isCatalogDetailsEntryFresh,
   });
 }
 
@@ -1072,7 +1256,8 @@ export async function getAnimeTrailer(params: {
 const MAX_FRANCHISE_ANIME = 150;
 const MAX_FRANCHISE_BFS_ROUNDS = 8;
 const MAX_FRANCHISE_MANGA_BRIDGES = 25;
-const TWO_HOP_FRONTIER_THRESHOLD = 15;
+const TWO_HOP_FRONTIER_THRESHOLD = 25;
+const TWO_HOP_CHUNK_SIZE = 20;
 const FRANCHISE_INDEX_CACHE_NAME = 'franchise_index_v3';
 const FRANCHISE_COMPONENT_CACHE_PREFIX = 'franchise_comp_v3_';
 const FRANCHISE_ANIME_RELATIONS = new Set([
@@ -1091,6 +1276,7 @@ interface CachedFranchiseComponent {
 }
 
 let franchiseMemberIndex: Map<number, string> | null = null;
+const franchiseComponentInFlight = new Map<number, Promise<CachedFranchiseComponent | null>>();
 
 function compareCatalogChronological(a: CatalogItem, b: CatalogItem): number {
   // Chronological by first-air date. AniList's relation graph has no
@@ -1125,7 +1311,7 @@ function loadFranchiseMemberIndex(): Map<number, string> {
   return map;
 }
 
-function saveFranchiseMemberIndex(memberIds: Iterable<number>, componentCacheName: string): void {
+async function saveFranchiseMemberIndex(memberIds: Iterable<number>, componentCacheName: string): Promise<void> {
   const index = loadFranchiseMemberIndex();
   let changed = false;
   for (const rawId of memberIds) {
@@ -1140,7 +1326,7 @@ function saveFranchiseMemberIndex(memberIds: Iterable<number>, componentCacheNam
   const serialized = Object.fromEntries(
     Array.from(index.entries(), ([memberId, name]) => [String(memberId), name]),
   );
-  writeDiskCache(FRANCHISE_INDEX_CACHE_NAME, { data: serialized, fetchedAt: Date.now() });
+  await writeDiskCacheAsync(FRANCHISE_INDEX_CACHE_NAME, { data: serialized, fetchedAt: Date.now() });
 }
 
 function isValidFranchiseComponent(data: unknown, cacheName: string, targetId: number): data is CachedFranchiseComponent {
@@ -1176,16 +1362,18 @@ function seedDetailsMemoryCache(items: CatalogItem[], fetchedAt: number): void {
   }
 }
 
-function saveFranchiseComponent(
+async function saveFranchiseComponent(
   cacheName: string,
   component: CachedFranchiseComponent,
   memberIds: Iterable<number>,
   fetchedAt = Date.now(),
-): void {
+): Promise<void> {
   const entry: CacheEntry<CachedFranchiseComponent> = { data: component, fetchedAt };
   memoryCache.set(cacheName, entry);
-  writeDiskCache(cacheName, entry);
-  saveFranchiseMemberIndex(memberIds, cacheName);
+  await Promise.all([
+    writeDiskCacheAsync(cacheName, entry),
+    saveFranchiseMemberIndex(memberIds, cacheName),
+  ]);
 }
 
 function readCachedFranchiseComponent(
@@ -1272,6 +1460,7 @@ async function crawlFranchiseGraph(id: number): Promise<FranchiseCrawlResult> {
       return nextIds;
     }
 
+    const parentFormat = String(node.format || '').toUpperCase();
     const edgesByTarget = (directEdges[String(nodeId)] ??= {});
     for (const edge of node.relations.edges) {
       const child = edge?.node;
@@ -1289,6 +1478,13 @@ async function crawlFranchiseGraph(id: number): Promise<FranchiseCrawlResult> {
         if (Array.isArray(child.relations?.edges)) nextIds.push(...ingestNode(child));
         else if (!expanded.has(child.id)) nextIds.push(child.id);
       } else if (child.type === 'MANGA' && (edge.relationType === 'ADAPTATION' || edge.relationType === 'SOURCE')) {
+        const childFormat = String(child.format || '').toUpperCase();
+        if (
+          childFormat === 'ONE_SHOT' ||
+          (childFormat === 'NOVEL' && parentFormat !== '' && parentFormat !== 'TV' && parentFormat !== 'TV_SHORT')
+        ) {
+          continue;
+        }
         if (Array.isArray(child.relations?.edges)) nextIds.push(...ingestNode(child));
         else if (!expanded.has(child.id) && !mangaQueued.has(child.id) && mangaQueued.size < MAX_FRANCHISE_MANGA_BRIDGES) {
           mangaQueued.add(child.id);
@@ -1305,7 +1501,7 @@ async function crawlFranchiseGraph(id: number): Promise<FranchiseCrawlResult> {
 
   for (let round = 2; round <= MAX_FRANCHISE_BFS_ROUNDS && frontier.length > 0 && !capped; round++) {
     const useTwoHop = frontier.length <= TWO_HOP_FRONTIER_THRESHOLD;
-    const chunkSize = useTwoHop ? TWO_HOP_FRONTIER_THRESHOLD : 50;
+    const chunkSize = useTwoHop ? TWO_HOP_CHUNK_SIZE : 50;
     const nextSet = new Set<number>();
 
     for (let offset = 0; offset < frontier.length; offset += chunkSize) {
@@ -1362,17 +1558,24 @@ export async function getCatalogFranchise(anilistId: number): Promise<CatalogRel
     return pending as Promise<CatalogRelatedTitle[]>;
   }
 
+  let resolveSharedComponent!: (component: CachedFranchiseComponent | null) => void;
+  const sharedComponentPromise = new Promise<CachedFranchiseComponent | null>((resolve) => {
+    resolveSharedComponent = resolve;
+  });
+  franchiseComponentInFlight.set(id, sharedComponentPromise);
+
   const request = (async () => {
+    let sharedResult: CachedFranchiseComponent | null = null;
     try {
       const crawl = await crawlFranchiseGraph(id);
       if (crawl.notFound) {
-        saveFranchiseComponent(`${FRANCHISE_COMPONENT_CACHE_PREFIX}${id}`, { items: [], directEdges: {} }, [id]);
+        await saveFranchiseComponent(`${FRANCHISE_COMPONENT_CACHE_PREFIX}${id}`, { items: [], directEdges: {} }, [id]);
         return [];
       }
       if (crawl.animeIds.size <= 1) {
         if (crawl.incomplete && staleComponent) return projectFranchiseForId(staleComponent, id);
         if (!crawl.incomplete) {
-          saveFranchiseComponent(`${FRANCHISE_COMPONENT_CACHE_PREFIX}${id}`, { items: [], directEdges: {} }, [id]);
+          await saveFranchiseComponent(`${FRANCHISE_COMPONENT_CACHE_PREFIX}${id}`, { items: [], directEdges: {} }, [id]);
         }
         return [];
       }
@@ -1400,21 +1603,22 @@ export async function getCatalogFranchise(anilistId: number): Promise<CatalogRel
 
       const now = Date.now();
       if (items.length === 0) {
-        saveFranchiseComponent(`${FRANCHISE_COMPONENT_CACHE_PREFIX}${id}`, { items: [], directEdges: {} }, [id], now);
+        await saveFranchiseComponent(`${FRANCHISE_COMPONENT_CACHE_PREFIX}${id}`, { items: [], directEdges: {} }, [id], now);
         return [];
       }
 
       if (crawl.capped) {
         const memberIds = items.some((item) => item.anilistId === id) ? [id] : [];
-        saveFranchiseComponent(`${FRANCHISE_COMPONENT_CACHE_PREFIX}partial_${id}`, component, memberIds, now);
+        await saveFranchiseComponent(`${FRANCHISE_COMPONENT_CACHE_PREFIX}partial_${id}`, component, memberIds, now);
       } else {
         const canonicalId = Math.min(id, ...items.map((item) => item.anilistId));
-        saveFranchiseComponent(
+        await saveFranchiseComponent(
           `${FRANCHISE_COMPONENT_CACHE_PREFIX}${canonicalId}`,
           component,
           items.map((item) => item.anilistId),
           now,
         );
+        sharedResult = component;
       }
 
       seedDetailsMemoryCache(items, now);
@@ -1423,6 +1627,10 @@ export async function getCatalogFranchise(anilistId: number): Promise<CatalogRel
       console.error(`Catalog refresh failed for franchise_${id}, serving stale data if available:`, err?.message || err);
       return staleComponent ? projectFranchiseForId(staleComponent, id) : [];
     } finally {
+      resolveSharedComponent(sharedResult);
+      if (franchiseComponentInFlight.get(id) === sharedComponentPromise) {
+        franchiseComponentInFlight.delete(id);
+      }
       inFlightRequests.delete(inFlightKey);
     }
   })();
@@ -1505,11 +1713,113 @@ async function walkFranchiseRelation(startId: number, relationType: string): Pro
  * season-title mismatch filter needs the chain to reject the WRONG parent
  * season's bundle ("K-ON! 1-13+OVA" while searching season 2's OVA).
  */
+function deriveFranchiseSeasonInfoFromComponent(
+  component: CachedFranchiseComponent,
+  id: number,
+): FranchiseSeasonInfo | null {
+  const itemById = new Map<number, CatalogItem>(component.items.map((item) => [item.anilistId, item]));
+  const entry = itemById.get(id);
+  if (!entry) return null;
+
+  const isTvFormat = (format?: string | null) => ['TV', 'TV_SHORT'].includes(String(format || '').toUpperCase());
+  const empty: FranchiseSeasonInfo = { ownSeason: null, chain: [] };
+
+  let rootId = id;
+  const entryFormat = String(entry.format || '').toUpperCase();
+  if (!isTvFormat(entryFormat)) {
+    if (!['OVA', 'SPECIAL'].includes(entryFormat)) return empty;
+    const edges = component.directEdges[String(rootId)];
+    if (!edges) return null;
+    const parentMatch = Object.entries(edges).find(([targetIdStr, rel]) => {
+      if (rel !== 'PARENT') return false;
+      const target = itemById.get(Number(targetIdStr));
+      return Boolean(target && isTvFormat(target.format));
+    });
+    if (!parentMatch) return empty;
+    rootId = Number(parentMatch[0]);
+  }
+
+  const walk = (relationType: 'PREQUEL' | 'SEQUEL'): number[] | null => {
+    const visited: number[] = [];
+    const seen = new Set<number>([rootId]);
+    let current = rootId;
+    for (let hop = 0; hop < MAX_FRANCHISE_CHAIN_HOPS; hop += 1) {
+      const edges = component.directEdges[String(current)];
+      if (!edges) return null;
+      let next: number | null = null;
+      for (const [targetIdStr, rel] of Object.entries(edges)) {
+        if (rel !== relationType) continue;
+        const targetId = Number(targetIdStr);
+        if (seen.has(targetId)) continue;
+        const targetItem = itemById.get(targetId);
+        if (targetItem && isTvFormat(targetItem.format)) {
+          next = targetId;
+          break;
+        }
+      }
+      if (next == null) break;
+      visited.push(next);
+      seen.add(next);
+      current = next;
+    }
+    return visited;
+  };
+
+  const prequelIds = walk('PREQUEL');
+  if (prequelIds == null) return null;
+  const sequelIds = walk('SEQUEL');
+  if (sequelIds == null) return null;
+
+  const earlier = prequelIds.slice().reverse();
+  const ownSeason = earlier.length + 1;
+  const collectTitles = (item: CatalogItem): string[] =>
+    Array.from(
+      new Set(
+        [item.title?.romaji, item.title?.english, item.title?.native, ...(item.synonyms || [])]
+          .filter((value): value is string => typeof value === 'string' && !!value.trim()),
+      ),
+    );
+  const chain: FranchiseSeasonEntry[] = [
+    ...earlier.map((chainId, index) => ({
+      season: index + 1,
+      anilistId: chainId,
+      titles: itemById.get(chainId) ? collectTitles(itemById.get(chainId)!) : [],
+    })),
+    {
+      season: ownSeason,
+      anilistId: rootId,
+      titles: itemById.get(rootId) ? collectTitles(itemById.get(rootId)!) : [],
+    },
+    ...sequelIds.map((chainId, index) => ({
+      season: ownSeason + 1 + index,
+      anilistId: chainId,
+      titles: itemById.get(chainId) ? collectTitles(itemById.get(chainId)!) : [],
+    })),
+  ];
+  return { ownSeason, chain };
+}
+
 export async function getCatalogFranchiseSeasons(anilistId: number): Promise<FranchiseSeasonInfo> {
   const id = Math.trunc(Number(anilistId));
   const empty: FranchiseSeasonInfo = { ownSeason: null, chain: [] };
   if (!Number.isFinite(id) || id <= 0) return empty;
   return cachedServiceCall(`franchise_season_v4_${id}`, TTL_FRANCHISE_SEASON_MS, async () => {
+    const mappedCacheName = loadFranchiseMemberIndex().get(id);
+    if (mappedCacheName && !mappedCacheName.startsWith(`${FRANCHISE_COMPONENT_CACHE_PREFIX}partial_`)) {
+      const cached = readCachedFranchiseComponent(mappedCacheName, id);
+      if (cached?.fresh) {
+        const derived = deriveFranchiseSeasonInfoFromComponent(cached.component, id);
+        if (derived) return derived;
+      }
+    }
+    const pendingComponent = franchiseComponentInFlight.get(id);
+    if (pendingComponent) {
+      const component = await pendingComponent;
+      if (component) {
+        const derived = deriveFranchiseSeasonInfoFromComponent(component, id);
+        if (derived) return derived;
+      }
+    }
     // Season numbering is for the TV broadcast chain. OVAs and specials do
     // not consume a season number — they belong to their PARENT TV season.
     // Movies stand on their own and must never inherit a parent TV season

@@ -1101,13 +1101,20 @@ async function fetchKitsuEpisodes(
 // detail page: the pipeline is raced against this deadline, a placeholder
 // payload is served immediately, and the renderer is pushed an update event
 // when the full data lands.
-const EPISODES_FAST_DEADLINE_MS = 4000;
+const parsedEpisodesDeadline = parseInt(process.env.EPISODES_FAST_DEADLINE_MS || '', 10);
+const EPISODES_FAST_DEADLINE_MS =
+  Number.isFinite(parsedEpisodesDeadline) && parsedEpisodesDeadline > 0 ? parsedEpisodesDeadline : 4000;
 // Hedged fast-source timer: when ani.zip has not answered by then, Kitsu page
 // 1 (limit 20, offset 0 — one light request via the local ID index) fills the
 // first visible page while ani.zip keeps running.
 const EPISODES_HEDGE_MS = 900;
 const inFlightEpisodesPipeline = new Map<number, Promise<RemoteEpisodesResult>>();
+const inFlightEpisodesLatest = new Map<number, RemoteEpisodesResult>();
 let remoteEpisodesUpdateListener: ((anilistId: number, result: RemoteEpisodesResult) => void) | null = null;
+
+function emptyRemoteEpisodesResult(): RemoteEpisodesResult {
+  return { episodes: [], airedThrough: null, nextAiringAt: null, bannerUrl: null, fallbackBannerUrl: null, kitsuBannerUrl: null, tvdbSeasonBannerUrl: null, aniListBannerUrl: null, posterUrl: null, logoUrl: null, fallbackLogoUrl: null };
+}
 
 export function setRemoteEpisodesUpdateListener(listener: (anilistId: number, result: RemoteEpisodesResult) => void): void {
   remoteEpisodesUpdateListener = listener;
@@ -1122,6 +1129,7 @@ async function raceEpisodesPipeline(id: number, pipeline: Promise<RemoteEpisodes
   ]);
   if (raced === 'done') {
     inFlightEpisodesPipeline.delete(id);
+    inFlightEpisodesLatest.delete(id);
     return pipeline;
   }
   void pipeline
@@ -1132,18 +1140,25 @@ async function raceEpisodesPipeline(id: number, pipeline: Promise<RemoteEpisodes
     .catch(() => {})
     .finally(() => {
       inFlightEpisodesPipeline.delete(id);
+      inFlightEpisodesLatest.delete(id);
     });
-  return { episodes: [], airedThrough: null, nextAiringAt: null, bannerUrl: null, fallbackBannerUrl: null, kitsuBannerUrl: null, tvdbSeasonBannerUrl: null, aniListBannerUrl: null, posterUrl: null, logoUrl: null, fallbackLogoUrl: null };
+  return inFlightEpisodesLatest.get(id) ?? emptyRemoteEpisodesResult();
 }
 
 export async function fetchRemoteEpisodes(anilistId: number): Promise<RemoteEpisodesResult> {
   const id = Math.trunc(Number(anilistId));
   if (!Number.isFinite(id) || id <= 0) {
-    return { episodes: [], airedThrough: null, nextAiringAt: null, bannerUrl: null, fallbackBannerUrl: null, kitsuBannerUrl: null, tvdbSeasonBannerUrl: null, aniListBannerUrl: null, posterUrl: null, logoUrl: null, fallbackLogoUrl: null };
+    return emptyRemoteEpisodesResult();
   }
   const existing = inFlightEpisodesPipeline.get(id);
   if (existing) return raceEpisodesPipeline(id, existing);
-  const pipeline = runRemoteEpisodesPipeline(id, (payload) => remoteEpisodesUpdateListener?.(id, payload));
+  const pipeline = runRemoteEpisodesPipeline(id, (payload) => {
+    const prev = inFlightEpisodesLatest.get(id);
+    if (!prev || payload.episodes.length > 0 || prev.episodes.length === 0) {
+      inFlightEpisodesLatest.set(id, payload);
+    }
+    remoteEpisodesUpdateListener?.(id, payload);
+  });
   inFlightEpisodesPipeline.set(id, pipeline);
   return raceEpisodesPipeline(id, pipeline);
 }
@@ -1279,7 +1294,7 @@ async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: Re
       streamingEpisodes?: { title?: string | null; thumbnail?: string | null }[] | null;
       relations?: { edges?: { relationType?: string | null; node?: { id?: number | null; type?: string | null } | null }[] | null } | null;
     } | null;
-  }>(`query ($id: Int) { Media(id: $id, type: ANIME) { episodes status bannerImage startDate { year month day } nextAiringEpisode { episode airingAt } airingSchedule(page: 1, perPage: 50) { nodes { episode airingAt } } title { english romaji native } synonyms streamingEpisodes { title thumbnail } relations { edges { relationType node { id type } } } } }`, { id });
+  }>(`query ($id: Int) { Media(id: $id, type: ANIME) { episodes status bannerImage startDate { year month day } nextAiringEpisode { episode airingAt } airingSchedule(page: 1, perPage: 50) { nodes { episode airingAt } } title { english romaji native } synonyms streamingEpisodes { title thumbnail } relations { edges { relationType node { id type } } } } }`, { id }, { priority: 'normal' });
   let contextFailed = false;
   if (!contextStands) {
     try {
@@ -1465,19 +1480,43 @@ async function runRemoteEpisodesPipeline(anilistId: number, notify: (payload: Re
   // the grid collapsed from "filled" back to placeholders mid-visit). An
   // equal-or-better snapshot wins outright; a degraded one only fills gaps
   // by episode number.
+  const mergePartitionRows = (
+    primary: RemoteEpisodeInfo[],
+    fallback: RemoteEpisodeInfo[],
+  ): RemoteEpisodeInfo[] => {
+    const byNumber = new Map<number, RemoteEpisodeInfo>();
+    for (const row of fallback) {
+      byNumber.set(row.number, { ...row });
+    }
+    for (const row of primary) {
+      const prev = byNumber.get(row.number);
+      if (!prev) {
+        byNumber.set(row.number, { ...row });
+        continue;
+      }
+      const synopsis = row.synopsis ?? prev.synopsis;
+      byNumber.set(row.number, {
+        number: row.number,
+        title: row.title || prev.title || null,
+        ...(synopsis !== undefined ? { synopsis } : {}),
+        thumbnailUrl: row.thumbnailUrl || prev.thumbnailUrl || null,
+        airDate: row.airDate || prev.airDate || null,
+        runtime: row.runtime ?? prev.runtime ?? null,
+      });
+    }
+    return [...byNumber.values()].sort((a, b) => a.number - b.number);
+  };
+
   const acceptPartition = (rows: RemoteEpisodeInfo[]) => {
     const incoming = partitionAniZip(rows);
     const currentScore = snapshotScore(scopedAniZip);
     const incomingScore = snapshotScore(incoming.scoped);
     if (scopedAniZip.length === 0 || incomingScore >= currentScore) {
       rawRows = rows;
-      ({ scoped: scopedAniZip, droppedJunk, droppedWrong } = incoming);
+      scopedAniZip = mergePartitionRows(incoming.scoped, scopedAniZip);
+      ({ droppedJunk, droppedWrong } = incoming);
     } else {
-      const byNumber = new Map(scopedAniZip.map((row) => [row.number, row]));
-      for (const row of incoming.scoped) {
-        if (!byNumber.has(row.number)) byNumber.set(row.number, row);
-      }
-      scopedAniZip = [...byNumber.values()].sort((a, b) => a.number - b.number);
+      scopedAniZip = mergePartitionRows(scopedAniZip, incoming.scoped);
       droppedJunk = Math.max(droppedJunk, incoming.droppedJunk);
       droppedWrong = Math.max(droppedWrong, incoming.droppedWrong);
     }
@@ -1911,7 +1950,7 @@ export interface HeroBannerSources {
   fallbackLogoUrl?: string | null;
 }
 
-const HERO_BANNERS_CACHE_FILE = 'hero_banners_v2.json';
+const HERO_BANNERS_CACHE_FILE = 'hero_banners_v3.json';
 let heroBannersDiskMemory: Record<string, string> | null = null;
 let heroBannersLoadedDir: string | null = null;
 
@@ -1966,6 +2005,8 @@ export function clearCachedHeroBanners(): { clearedEntries: number } {
   try {
     const heroFile = heroBannersCachePath();
     if (fs.existsSync(heroFile)) fs.unlinkSync(heroFile);
+    const legacyHeroFile = path.join(storage.getMetadataCacheDir(), 'hero_banners_v2.json');
+    if (fs.existsSync(legacyHeroFile)) fs.unlinkSync(legacyHeroFile);
   } catch {}
   try {
     const tvdbFile = tvdbSeasonCachePath();
@@ -2188,7 +2229,7 @@ export async function getFastHeroBannerSources(anilistId: number): Promise<HeroB
     ? Promise.race([
         fetchAniZipMappings(id).catch(() => []),
         new Promise<never>((resolve) => {
-          aniZipRaceTimer = setTimeout(() => resolve([] as never), 1500);
+          aniZipRaceTimer = setTimeout(() => resolve([] as never), 2500);
           aniZipRaceTimer.unref?.();
         }),
       ]).finally(() => {

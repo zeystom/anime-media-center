@@ -17,6 +17,7 @@
 import fs from 'fs'
 import path from 'path'
 import { parseReleaseCore } from '../src/lib/releaseParser/regexEngine.ts'
+import { markFileDownloadCompleted } from './torrents.ts'
 import type { AppSettings, TorrentJob, TorrentJobStatus, ReleaseSearchResult } from './types.ts'
 
 const MAX_SEGMENT_LENGTH = 100
@@ -2223,6 +2224,7 @@ function exposeSingleFile(
     }
   }
 
+  markFileDownloadCompleted(destination)
   job.exposedFileKeys.add(key)
   for (const number of numbers) opts.existingEpisodes.add(number)
   opts.existing.push({ name: baseName.toLowerCase(), episodeNumbers: numbers })

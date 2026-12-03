@@ -151,7 +151,7 @@ const HomeSchedulePreviewImpl: React.FC<HomeSchedulePreviewProps> = ({ followedA
                 <div className="h-2.5 w-10 rounded-full kaiko-shimmer" />
               </div>
               <div className="space-y-1.5">
-                {[0, 1].map((rowIdx) => (
+                {[0, 1, 2].map((rowIdx) => (
                   <div key={rowIdx} className="flex items-center gap-2.5 rounded-xl bg-black/20 p-2">
                     <div className="h-12 w-9 shrink-0 rounded-md kaiko-shimmer" />
                     <div className="min-w-0 flex-1 space-y-1.5">
